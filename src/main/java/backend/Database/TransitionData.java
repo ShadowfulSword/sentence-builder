@@ -19,7 +19,8 @@ public class TransitionData {
         this.word = word;
         this.nextWord = nextWord;
     }
-
+    // Oudom Pach OTP220001 11/3/2026 Revised: Added 3-argument constructor with frequency count for database hydration
+    // Oudom Pach OTP220001 11/08/26 Revised: Preserved 3-argument constructor and deduplicated during merge
     public TransitionData(String word, String nextWord, int frequency){
         this.word = word;
         this.nextWord = nextWord;
@@ -28,6 +29,7 @@ public class TransitionData {
 
     public void addFrequency(){frequency++;} //always increment beacuse method will only  be called on needed update
 
+    public void setFrequency(int frequency){this.frequency = frequency;} //added so temperature algorithm can change weight
     //getter methods
     public String getWord(){return word;}
     public String getNextWord(){return nextWord;}
