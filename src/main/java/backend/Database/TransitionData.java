@@ -1,5 +1,5 @@
-/*
- *  TransitionData Class
+/* CS 4485.0W1 - Senior Design Project
+ * TransitionData Class
  *
  * This class is the definition for the info a word, nextWord pair or a transition needs. Each Transition object
  * will keep track of the current and next word and how frequency it happens.

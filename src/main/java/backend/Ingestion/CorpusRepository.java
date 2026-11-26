@@ -1,3 +1,12 @@
+/* CS 4485.0W1 - Senior Design Project
+ * Corpus Repository Class
+ **************************** DEPRECIATED CLASS NO LONGER IN USE ******************************
+ * Class connects the corpus tokenizer to the database, allowing data to be uploaded.
+ *
+ * Written by Gabriel Goble (GGG220000) for CS4485.0W1, Sentence-Builder Project,
+ * starting October 20, 2026
+ */
+
 package backend.Ingestion;
 import backend.Database.DatabaseManager;
 import backend.Database.TransitionData;

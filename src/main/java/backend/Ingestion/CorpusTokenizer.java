@@ -1,3 +1,13 @@
+/* CS 4485.0W1 - Senior Design Project
+ * Corpus Tokenizer Class
+ *
+ * Class acts as interface for the gutenberg ingestor, cleanly providing words as tokens
+ * one by one through the iterator.
+ *
+ * Written by Gabriel Goble (GGG220000) for CS4485.0W1, Sentence-Builder Project,
+ * starting October 30, 2026
+ */
+
 package backend.Ingestion;
 import java.util.Iterator;
 import java.util.NoSuchElementException;

@@ -77,16 +77,16 @@ public class EditorView {
                         System.out.println(totalSum);
 
 
-                        topWordForTab[0] = nextWords.get(0).getNextWord();
+                        topWordForTab[0] = nextWords.getFirst().getNextWord();
                         int limit = Math.min(5, nextWords.size());
 
-                        for (int i = 0; i < limit; i++) {
-                            TransitionData entry = nextWords.get(i);
+                        for (int wordChoice = 0; wordChoice < limit; wordChoice++) {
+                            TransitionData entry = nextWords.get(wordChoice);
                             String choice = entry.getNextWord();
                             System.out.println(choice + " " + entry.getFrequency());
                             double pct = (entry.getFrequency() * 100.0) / Math.max(1, totalSum);
 
-                            MenuItem item = new MenuItem(String.format("%d.  %-15s (%4.1f%%)", i + 1, choice, pct));
+                            MenuItem item = new MenuItem(String.format("%d.  %-15s (%4.1f%%)", wordChoice + 1, choice, pct));
                             // Oudom Pach OTP220001 11/19/26 Bug fix: Removed extra trailing space after inserted suggested word
                             item.setOnAction(e -> {
                                 editor.insertText(editor.getCaretPosition(), choice);
@@ -137,7 +137,7 @@ public class EditorView {
                 .max(Comparator.comparingInt(AppState.WordItem::starts))
                 .map(AppState.WordItem::text)
                 .orElse("it");
-        String formattedStart = (defaultStartingWord == null || defaultStartingWord.isEmpty())
+        String formattedStart = (defaultStartingWord.isEmpty())
                 ? "It"
                 : Character.toUpperCase(defaultStartingWord.charAt(0)) + defaultStartingWord.substring(1);
 
@@ -250,7 +250,7 @@ public class EditorView {
         //Oudom Pach OTP220001 11/12/2026 Added:
         // If the database is connected and has words, generate an initial batch using real Markov probabilities
         if (!state.getWords().isEmpty()) {
-            for (int i = 0; i < 5; i++) {
+            for (int ix = 0; ix < 5; ix++) {
                 generated.add(state.generateSentence(starting.getText(), false, 1.0f));
             }
         }
@@ -268,7 +268,7 @@ public class EditorView {
             boolean useTemp = "Temperature".equals(algorithm.getValue());
             float tempVal = tempSpinner.getValue().floatValue();
 
-            for (int i = 0; i < count.getValue(); i++) {
+            for (int iSen = 0; iSen < count.getValue(); iSen++) {
                 String sentence = state.generateSentence(starting.getText(), useTemp, tempVal);
                 generated.add(sentence);
                 state.getHistory().add(new LogItem(sentence, UIFactory.now(), algorithm.getValue()));
@@ -289,9 +289,9 @@ public class EditorView {
 
         HBox actions = new HBox(10,
                 UIFactory.button("Add Selected to Body of Text", "", () -> {
-                    for (int i = 0; i < generated.size(); i++) {
-                        if (i < selections.size() && selections.get(i).isSelected()) {
-                            appendToEditor(generated.get(i));
+                    for (int sentenceId = 0; sentenceId < generated.size(); sentenceId++) {
+                        if (sentenceId < selections.size() && selections.get(sentenceId).isSelected()) {
+                            appendToEditor(generated.get(sentenceId));
                         }
                     }
                 }),

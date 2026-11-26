@@ -1,4 +1,4 @@
-/*
+/* CS 4485.0W1 - Senior Design Project
  * DatabaseManager Class
  *
  * This class handles all outgoing transactions including updates, add/removes and search queries. It is
@@ -8,13 +8,12 @@
  * Written by Ayush Kafley (axk220167) for CS4485.0W1, Sentence-Builder Project,
  * starting October 16, 2026
  *
+ * Updated by Gabriel Goble (GGG220000) on 11/18/2026
  * Had class rewritten to reflect a change in the schema, had Gemini handle the rewriting
  * Prompt: can you modify the sql to have the words table have an int as a primary index and the
  * transitions to use that primary key as the foreign key. Can you also then go and modify the
- * databasemanager class to ensure all the interfaces work/output the same things they did before
+ * DatabaseManager class to ensure all the interfaces work/output the same things they did before
  * but with the new schema, no mistakes.
-
-
  */
 
 package backend.Database;
@@ -38,7 +37,15 @@ public class DatabaseManager implements AutoCloseable {
     // Record to represent an imported file row
     public record ImportedFileRecord(int id, String filename, int wordCount, String importDate) {}
 
-    // Factory method to establish a connection using environment variables (SB_DB_URL, SB_DB_USER, SB_DB_PASSWORD) or defaults
+
+    /**
+     * Factory method to establish a connection using environment
+     * variables (SB_DB_URL, SB_DB_USER, SB_DB_PASSWORD) or defaults
+     * @return DatabaseManager Object
+     * @throws SQLException if default fails to connect
+     * @author Oudom Pach (OTP220001)
+     * @DateWritten November 3, 2026
+     */
     public static DatabaseManager createDefault() throws SQLException {
         String url = System.getenv("SB_DB_URL");
         if (url == null || url.isBlank()) url = DEFAULT_URL;
@@ -87,7 +94,13 @@ public class DatabaseManager implements AutoCloseable {
         this.conn = null;
     }
 
-    //AutoCloseable's close function overriden to close and inform the close
+
+    /**
+     * AutoCloseable's close function overriden to close and inform the close
+     * @throws SQLException If connection fails to close.
+     * @author Ayush Kafley (axk220167)
+     * @DateWritten 10/20/2026
+     */
     @Override
     public void close() throws SQLException {
         if(conn != null && !conn.isClosed())
@@ -96,28 +109,65 @@ public class DatabaseManager implements AutoCloseable {
     }
 
     // Execute helper method
+    /**
+     * Helper function to add objects to prepared statement and execute.
+     * @param query The query to be performed
+     * @param params The list of objects/parameters for the query
+     * @return The number of rows effected by the update
+     * @throws SQLException If error occurs during update
+     * @author Ayush Kafley (axk220167)
+     * @DateWritten 10/20/2026
+     */
     private int execute(String query, Object... params) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(query)) {
-            for (int i = 0; i < params.length; i++)
-                ps.setObject(i + 1, params[i]);
+            for (int peramId = 0; peramId < params.length; peramId++)
+                ps.setObject(peramId + 1, params[peramId]);
             return ps.executeUpdate();
         }
     }
 
-    // Take in one word and increment the total_frequency by 1
-    // Take in start and end as booleans to tick each of them up by one
+    //
+    //
+
+    /**
+     * Take in one word and increment the total_frequency by 1, or insert word
+     * if it doesn't yet exist.
+     * @param word Word to be inserted.
+     * @param isStart True if word occurred at beginning of sentence.
+     * @param isEnd True if word occurred at end of sentence.
+     * @throws SQLException If insert fails.
+     * @author Ayush Kafley (axk220167)
+     * @DateWritten 10/23/2026
+     */
     public void addWord(String word, boolean isStart, boolean isEnd) throws SQLException {
         execute(WORD_UPSERT, word, 1, isStart ? 1 : 0, isEnd ? 1 : 0);
     }
 
-    // Use insert into transitions table for new word chains and on already existing word update the total frequency
-    // Records 1 occurrence
+    /**
+     * Use insert into transitions table for new word chains and on already existing word update the total frequency
+     * Records 1 occurrence
+     * @param word The base word.
+     * @param nextWord The word following the base word.
+     * @throws SQLException If insert fails
+     * @author Ayush Kafley (axk220167)
+     * @DateWritten 10/23/2026.
+     */
     public void addTransition(String word, String nextWord) throws SQLException {
         execute(TRANSITION_UPSERT, word, nextWord, 1);
     }
 
     // Simply add the new file after checking that it is not in the database already
     // Returns true on successful adds
+
+    /**
+     * Adds a new file to the database after ensuring it doesn't already exist.
+     * @param filename The name of the file
+     * @param wordCount The number of words in the file.
+     * @return True on a successful add.
+     * @throws SQLException If import fails.
+     * @author Ayush Kafley (axk220167)
+     * @DateWritten 10/20/2026
+     */
     public boolean addImportedFile(String filename, int wordCount) throws SQLException {
         if (hasImportedFile(filename))
             return false;
@@ -198,6 +248,8 @@ public class DatabaseManager implements AutoCloseable {
 
     // An all-or-nothing commit
     private void inTransaction(SqlAction action) throws SQLException {
+        //Disable autocommit so that if the batch insert fails, we can rollback the entire
+        //transaction instead of allowing a few in and letting others fail.
         boolean oldAutoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
 
@@ -205,9 +257,11 @@ public class DatabaseManager implements AutoCloseable {
             action.run();
             conn.commit();
         } catch (SQLException | RuntimeException e) {
+            //rollback on fail
             conn.rollback();
             throw e;
         } finally {
+            //return autocommit to old value to ensure rest of system isn't disrupted
             conn.setAutoCommit(oldAutoCommit);
         }
     }

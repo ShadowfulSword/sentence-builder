@@ -186,6 +186,9 @@ public class MainApp extends Application {
 
                     updateMessage("Tokenizing & analyzing " + bookTitle + "...");
                     CorpusTokenizer tokenizer = new CorpusTokenizer(ingestor);
+
+                    //use maps to store words and transitions for batching to avoid
+                    //repeated slow database transactions for every word.
                     Map<String, WordData> words = new HashMap<>();
                     Map<String, TransitionData> transitions = new HashMap<>();
                     Token prev = null;

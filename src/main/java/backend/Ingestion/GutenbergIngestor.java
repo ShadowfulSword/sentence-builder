@@ -181,6 +181,8 @@ public class GutenbergIngestor implements AutoCloseable {
      */
     private boolean isAbbreviation(int index){
         StringBuilder sb = new StringBuilder();
+        //-2 because the index is the index of the space after the word
+        //and index-1 is the period
         for(int i = index-2; i >= 0 ; i--){
             char c = currentParagraph.charAt(i);
             if(!Character.isWhitespace(c))
@@ -189,6 +191,7 @@ public class GutenbergIngestor implements AutoCloseable {
                 break;
         }
 
+        //get the word then check it against the list of known abbreviations.
         sb.reverse();
         return ABBREVIATIONS.contains(sb.toString().toLowerCase(Locale.ROOT));
     }

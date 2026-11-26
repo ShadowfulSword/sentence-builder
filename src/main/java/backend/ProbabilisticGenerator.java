@@ -1,5 +1,5 @@
-/*
- *  ProbabilisticGenerator class
+/* CS 4485.0W1 - Senior Design Project
+ * ProbabilisticGenerator class
  *
  * Interfaces with the database to generate next words based on their
  * relative weighting withing the data set.
@@ -89,6 +89,10 @@ public class ProbabilisticGenerator {
         return nextWord;
     }
 
+    //Gets the list of transitions from the database. This function exists so the
+    //function can be overwritten by other algorithms that build off the default probabilistic
+    //generation while maintaining the same interface.
+    //Written by Gabriel Goble (GGG220000) on 11/6/2026
     public ArrayList<TransitionData> getTransitions(WordData currentWord)
     {
         return db.getTransitions(currentWord.getWord());
@@ -103,19 +107,20 @@ public class ProbabilisticGenerator {
      * @author Gabriel Goble (GGG220000), Andrew Park (AXP220253)
      */
     public String generateSentence(String seedWord, int sentenceLength) {
-        if(db == null)
+        if(db == null || seedWord == null)
             return null;
 
-        String currentWord = (seedWord == null || seedWord.isBlank())
-            ? "it"
-            : seedWord.strip().toLowerCase().split("\\s+")[0];
+        //Sanitizes the seed word.
+        String currentWord = seedWord.strip().toLowerCase().split("\\s+")[0];
+
+        //Ensures the seed word actually exists
         if (currentWord.isBlank())
             currentWord = "it";
 
         List<String> words = new ArrayList<>();
         words.add(currentWord);
 
-        for (int i = 0; i < sentenceLength; i++) {
+        for (int wordNum = 0; wordNum < sentenceLength; wordNum++) {
             WordData wordData = db.getWordData(currentWord);
             if (wordData == null)
                 break;
