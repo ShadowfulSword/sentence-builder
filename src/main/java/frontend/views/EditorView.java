@@ -13,6 +13,7 @@ import frontend.DbRunner;
 import frontend.UIFactory;
 import frontend.state.AppState;
 import frontend.state.AppState.LogItem;
+import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.geometry.Pos;
 import javafx.collections.ListChangeListener;
@@ -20,6 +21,7 @@ import javafx.geometry.Side;
 import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.*;
 
 import java.sql.SQLException;
@@ -32,6 +34,8 @@ public class EditorView {
     private final AppState state;
     private final TextArea editor = new TextArea();
     private final Random random = new Random();
+    //true while a menu choice is being written, so that edit does not open another menu
+    private boolean applyingSuggestion;
     //runner object to call all DB transactions on a background thread to not freeze the app
     private final DbRunner dbRunner;
 
@@ -58,50 +62,77 @@ public class EditorView {
         // The editor.text listener watches every character and predicts the next word when space is typed
         //Ayush kafley axk220167 11/12/2026 updated so the lastword uses TextSanitizer's sanitize
         ContextMenu suggestions = new ContextMenu();
-        editor.textProperty().addListener((o, old, value) -> {
-            suggestions.hide();
-            topWordForTab[0] = null;
-
-            if (value != null && value.endsWith(" ") && editor.isFocused()) {
-                int caret = editor.getCaretPosition();
-                String textBeforeCaret = value.substring(0, Math.min(caret, value.length())).trim();
-
-                if (!textBeforeCaret.isEmpty()) {
-                    int lastSpace = textBeforeCaret.lastIndexOf(' ');
-                    String lastWord = TextSanitizer.sanitize(lastSpace == -1 ? textBeforeCaret : textBeforeCaret.substring(lastSpace + 1));
-
-                    ArrayList<TransitionData> nextWords = state.getTransitions("Temperature".equals(algorithm.getValue()), lastWord);
-                    if (nextWords != null && !nextWords.isEmpty()) {
-                        suggestions.getItems().clear();
-
-                        long totalSum = 0;
-                        for(TransitionData t : nextWords)
-                            totalSum += t.getFrequency();
-
-                        System.out.println(totalSum);
-
-
-                        topWordForTab[0] = nextWords.getFirst().getNextWord();
-                        int limit = Math.min(5, nextWords.size());
-
-                        for (int wordChoice = 0; wordChoice < limit; wordChoice++) {
-                            TransitionData entry = nextWords.get(wordChoice);
-                            String choice = entry.getNextWord();
-                            System.out.println(choice + " " + entry.getFrequency());
-                            double pct = (entry.getFrequency() * 100.0) / Math.max(1, totalSum);
-
-                            MenuItem item = new MenuItem(String.format("%d.  %-15s (%4.1f%%)", wordChoice + 1, choice, pct));
-                            // Oudom Pach OTP220001 11/19/26 Bug fix: Removed extra trailing space after inserted suggested word
-                            item.setOnAction(e -> {
-                                editor.insertText(editor.getCaretPosition(), choice);
-                                suggestions.hide();
-                            });
-                            suggestions.getItems().add(item);
-                        }
-                        suggestions.show(editor, Side.BOTTOM, 20, -120);
-                    }
-                }
+        suggestions.setOnShown(e -> Platform.runLater(editor::requestFocus));
+        // The popup takes keyboard focus when it opens. Send typed letters back to the editor
+        // so the word being typed stays intact and the following space can open the next-word menu.
+        suggestions.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
+            if (e.getCode() == KeyCode.ESCAPE) {
+                suggestions.hide();
+                e.consume();
+            } else if (e.getCode() == KeyCode.TAB) {
+                e.consume();
+                String pick = topWordForTab[0];
+                suggestions.hide();
+                if (pick != null)
+                    acceptSuggestion(pick);
+            } else if (e.getCode() == KeyCode.SPACE) {
+                editor.insertText(editor.getCaretPosition(), " ");
+                e.consume();
             }
+        });
+        suggestions.addEventFilter(KeyEvent.KEY_TYPED, e -> {
+            String ch = e.getCharacter();
+            if (ch == null || ch.isEmpty() || ch.charAt(0) == ' ' || Character.isISOControl(ch.charAt(0))) {
+                e.consume();
+                return;
+            }
+            editor.insertText(editor.getCaretPosition(), ch);
+            e.consume();
+        });
+        editor.textProperty().addListener((o, old, value) -> {
+            topWordForTab[0] = null;
+            if (applyingSuggestion) {
+                suggestions.hide();
+                return;
+            }
+            if (value == null || (!editor.isFocused() && !suggestions.isShowing())) {
+                suggestions.hide();
+                return;
+            }
+
+            String before = old == null ? "" : old;
+            int start = 0;
+            int oldEnd = before.length();
+            int newEnd = value.length();
+            int shared = Math.min(oldEnd, newEnd);
+            while (start < shared && before.charAt(start) == value.charAt(start))
+                start++;
+            while (oldEnd > start && newEnd > start
+                    && before.charAt(oldEnd - 1) == value.charAt(newEnd - 1)) {
+                oldEnd--;
+                newEnd--;
+            }
+            String inserted = value.substring(start, newEnd);
+
+            // A space finishes the word. Suggest the next word from that word, not from a prefix lookup.
+            if (!inserted.isEmpty() && Character.isWhitespace(inserted.charAt(inserted.length() - 1))) {
+                int wordEnd = newEnd;
+                while (wordEnd > start && Character.isWhitespace(value.charAt(wordEnd - 1)))
+                    wordEnd--;
+                showNextWordMenu(suggestions, topWordForTab,
+                        "Temperature".equals(algorithm.getValue()),
+                        TextSanitizer.sanitize(wordEndingAt(value, wordEnd)));
+                return;
+            }
+
+            int[] bounds = tokenBounds(value, newEnd);
+            String prefix = TextSanitizer.sanitize(value.substring(bounds[0], bounds[1]));
+            if (prefix.isEmpty() || prefix.indexOf(' ') >= 0) {
+                suggestions.hide();
+                return;
+            }
+            // Words are already loaded from MySQL, so this stays on the keystroke instead of waiting on a new connection.
+            showChoices(suggestions, topWordForTab, localCompletions(previousWord(value, bounds[0]), prefix));
         });
 
         // Oudom Pach OTP220001 11/19/26 Bug fix: Removed extra trailing space on TAB auto-complete
@@ -110,7 +141,7 @@ public class EditorView {
             if (e.getCode() == KeyCode.TAB && suggestions.isShowing() && topWordForTab[0] != null) {
                 e.consume();
                 suggestions.hide();
-                editor.insertText(editor.getCaretPosition(), topWordForTab[0]);
+                acceptSuggestion(topWordForTab[0]);
             } else if (e.getCode() == KeyCode.ESCAPE) {
                 suggestions.hide();
             }
@@ -125,8 +156,8 @@ public class EditorView {
                 return;
             }
 
-            //text changed via add to text or clear
-            if(!editor.isFocused()){
+            //text changed via add to text or clear. A suggestion menu can hold focus while the user is still typing.
+            if(!editor.isFocused() && !suggestions.isShowing()){
                 ingestedUpTo[0] = newV.length();
                 return;
             }
@@ -380,6 +411,190 @@ public class EditorView {
                 "From a single word to something more.",
                 "Write naturally, explore what comes next, or let probability lead the way.",
                 split);
+    }
+
+    /**
+     * Fills the suggestion menu with prefix completions for the word currently being typed.
+     * @param suggestions The menu shown under the editor
+     * @param topWordForTab Holds the first choice so Tab can insert it
+     * @param choices The matching words, most likely first
+     * @DateWritten 11/28/26
+     * @author Alex Chan
+     */
+    private void showChoices(ContextMenu suggestions, String[] topWordForTab, List<String> choices) {
+        if (choices == null || choices.isEmpty()) {
+            suggestions.hide();
+            return;
+        }
+        suggestions.getItems().clear();
+        topWordForTab[0] = choices.get(0);
+        for (int i = 0; i < choices.size(); i++) {
+            String choice = choices.get(i);
+            MenuItem item = new MenuItem((i + 1) + ".  " + choice);
+            item.setOnAction(e -> {
+                acceptSuggestion(choice);
+                suggestions.hide();
+            });
+            suggestions.getItems().add(item);
+        }
+        presentSuggestions(suggestions);
+    }
+
+    /**
+     * Fills the suggestion menu with the next-word choices and their percentages after a space is typed.
+     * @param suggestions The menu shown under the editor
+     * @param topWordForTab Holds the first choice so Tab can insert it
+     * @param temperature True when the Temperature algorithm should weight the follow words
+     * @param lastWord The word that was just finished
+     * @DateWritten 11/28/26
+     * @author Alex Chan
+     */
+    private void showNextWordMenu(ContextMenu suggestions, String[] topWordForTab, boolean temperature, String lastWord) {
+        if (lastWord == null || lastWord.isEmpty()) {
+            suggestions.hide();
+            return;
+        }
+        ArrayList<TransitionData> nextWords = state.getTransitions(temperature, lastWord);
+        if (nextWords == null || nextWords.isEmpty()) {
+            suggestions.hide();
+            return;
+        }
+        suggestions.getItems().clear();
+
+        long totalSum = 0;
+        for (TransitionData t : nextWords)
+            totalSum += t.getFrequency();
+
+        topWordForTab[0] = nextWords.getFirst().getNextWord();
+        int limit = Math.min(5, nextWords.size());
+        for (int wordChoice = 0; wordChoice < limit; wordChoice++) {
+            TransitionData entry = nextWords.get(wordChoice);
+            String choice = entry.getNextWord();
+            double pct = (entry.getFrequency() * 100.0) / Math.max(1, totalSum);
+            MenuItem item = new MenuItem(String.format("%d.  %-15s (%4.1f%%)", wordChoice + 1, choice, pct));
+            item.setOnAction(e -> {
+                acceptSuggestion(choice);
+                suggestions.hide();
+            });
+            suggestions.getItems().add(item);
+        }
+        presentSuggestions(suggestions);
+    }
+
+    /**
+     * Opens the suggestion menu under the editor when it is not already open.
+     * @param suggestions The menu to show
+     * @DateWritten 11/28/26
+     * @author Alex Chan
+     */
+    private void presentSuggestions(ContextMenu suggestions) {
+        if (!suggestions.isShowing())
+            suggestions.show(editor, Side.BOTTOM, 20, -120);
+    }
+
+    /**
+     * Returns the letters of the word that ends at the given index.
+     * @param text The editor text
+     * @param end The index just after the word
+     * @return The word ending at that index, or blank when none is there
+     * @DateWritten 11/28/26
+     * @author Alex Chan
+     */
+    private static String wordEndingAt(String text, int end) {
+        int start = end;
+        while (start > 0 && Character.isLetterOrDigit(text.charAt(start - 1)))
+            start--;
+        return text.substring(start, end);
+    }
+
+    /**
+     * Finds the start and end of the word that contains the given index.
+     * @param text The editor text
+     * @param index A position inside or just after the word being typed
+     * @return The start index and the end index of that word
+     * @DateWritten 11/28/26
+     * @author Alex Chan
+     */
+    private static int[] tokenBounds(String text, int index) {
+        int start = Math.min(Math.max(index, 0), text.length());
+        int end = start;
+        while (start > 0 && Character.isLetterOrDigit(text.charAt(start - 1)))
+            start--;
+        while (end < text.length() && Character.isLetterOrDigit(text.charAt(end)))
+            end++;
+        return new int[]{start, end};
+    }
+
+    /**
+     * Returns the finished word that comes before the word currently being typed.
+     * @param text The editor text
+     * @param tokenStart The index where the current word begins
+     * @return That previous word, or blank at the start of the text
+     * @DateWritten 11/28/26
+     * @author Alex Chan
+     */
+    private static String previousWord(String text, int tokenStart) {
+        int end = tokenStart;
+        while (end > 0 && Character.isWhitespace(text.charAt(end - 1)))
+            end--;
+        return TextSanitizer.sanitize(wordEndingAt(text, end));
+    }
+
+    /**
+     * Orders the loaded words that start with the typed prefix, putting words that follow the previous word first.
+     * @param previous The finished word before the one being typed, or blank when there is no previous word
+     * @param prefix The letters typed so far for the current word
+     * @return Up to five completions, most likely first
+     * @DateWritten 11/28/26
+     * @author Alex Chan
+     */
+    private List<String> localCompletions(String previous, String prefix) {
+        Map<String, Integer> follows = state.getTransitions().getOrDefault(previous, Map.of());
+        List<AppState.WordItem> matches = new ArrayList<>();
+        for (AppState.WordItem word : state.getWords()) {
+            if (word.text().startsWith(prefix))
+                matches.add(word);
+        }
+        matches.sort((left, right) -> {
+            boolean leftFollows = follows.containsKey(left.text());
+            boolean rightFollows = follows.containsKey(right.text());
+            if (leftFollows != rightFollows)
+                return leftFollows ? -1 : 1;
+            int leftWeight = leftFollows ? follows.get(left.text()) : left.total();
+            int rightWeight = rightFollows ? follows.get(right.text()) : right.total();
+            int byWeight = Integer.compare(rightWeight, leftWeight);
+            if (byWeight != 0)
+                return byWeight;
+            return left.text().compareTo(right.text());
+        });
+        List<String> choices = new ArrayList<>();
+        for (int i = 0; i < Math.min(5, matches.size()); i++)
+            choices.add(matches.get(i).text());
+        return choices;
+    }
+
+    /**
+     * Writes the chosen suggestion into the editor, replacing the partial word or inserting it after a space.
+     * @param choice The word selected from the menu
+     * @DateWritten 11/28/26
+     * @author Alex Chan
+     */
+    private void acceptSuggestion(String choice) {
+        applyingSuggestion = true;
+        try {
+            String text = editor.getText() == null ? "" : editor.getText();
+            int caret = Math.min(editor.getCaretPosition(), text.length());
+            if (caret == 0 || !Character.isLetterOrDigit(text.charAt(caret - 1))) {
+                editor.insertText(caret, choice);
+                return;
+            }
+            int start = caret;
+            while (start > 0 && Character.isLetterOrDigit(text.charAt(start - 1)))
+                start--;
+            editor.replaceText(start, caret, choice);
+        } finally {
+            applyingSuggestion = false;
+        }
     }
 
     private void appendToEditor(String sentence) {
