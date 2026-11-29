@@ -80,10 +80,14 @@ public class DatabaseManager implements AutoCloseable {
 
     // Query to fetch outgoing transitions for a given word
     private static final String TRANSITION_GET = "SELECT w.word AS next_word, t.frequency "
-            + "FROM transitions t "
-            + "JOIN words w ON t.next_word_id = w.id "
-            + "WHERE t.word_id = (SELECT id FROM words WHERE word = ?) "
-            + "ORDER BY t.frequency DESC";
+        + "FROM transitions t "
+        + "JOIN words w ON t.next_word_id = w.id "
+        + "WHERE t.word_id = (SELECT id FROM words WHERE word = ?) "
+        + "ORDER BY t.frequency DESC";
+    //the typed prefix is bound to the placeholder. ESCAPE keeps a literal % or _ in that prefix from acting as a wildcard
+    private static final String WORD_PREFIX_GET = "SELECT word, total_frequency, start_frequency, end_frequency "
+        + "FROM words WHERE word LIKE ? ESCAPE '\\\\' "
+        + "ORDER BY total_frequency DESC LIMIT ?";
 
     // Connection constructor takes in your url, username, and password of your DB connection
     public DatabaseManager(String url, String user, String pword) throws SQLException {
@@ -295,6 +299,26 @@ public class DatabaseManager implements AutoCloseable {
             e.printStackTrace();
             return null;
         }
+    }
+
+    //words that start with the bound prefix, most frequent first. likePrefix already contains the trailing wildcard
+    public List<WordData> findWordsByPrefix(String likePrefix, int limit) throws SQLException
+    {
+        List<WordData> matches = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(WORD_PREFIX_GET)) {
+            ps.setString(1, likePrefix);
+            ps.setInt(2, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    matches.add(new WordData(
+                            rs.getString("word"),
+                            rs.getInt("total_frequency"),
+                            rs.getInt("start_frequency"),
+                            rs.getInt("end_frequency")));
+                }
+            }
+        }
+        return matches;
     }
 
     // Remove a word from the words table and every associated transition in the transitions table
