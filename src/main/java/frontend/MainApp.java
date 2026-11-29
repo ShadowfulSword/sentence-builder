@@ -1,12 +1,42 @@
-// Oudom Pach OTP220001 10/16/2026 Initial Creation: Root application container and JavaFX stage
+/******************************************************************************
+ * Sentence Builder - Main Application Entry Point and Shell (MainApp)
+ *
+ * This module serves as the root JavaFX application container for the Sentence
+ * Builder desktop program. At startup, it attempts to connect to the local
+ * MySQL/MariaDB database and load any previously imported vocabulary and
+ * bi-gram transitions into shared application state; if MySQL is unreachable,
+ * the application falls back gracefully to in-memory local demo mode.
+ *
+ * The primary window uses a BorderPane layout containing:
+ * 1. Top Navigation Header: Application branding, database connection badge,
+ *    live ingestion progress indicator, and an "+ Import .txt Corpus" button
+ *    that parses Project Gutenberg files on a background daemon thread.
+ * 2. Center Tab Workspace: Houses the three core views (Editor & Sentence
+ *    Generator, Vocabulary & DB Explorer, and Reports & Duplicate Audit)
+ *    sharing a single synchronized AppState instance.
+ * 3. Bottom Status Bar: Bound reactively to AppState status messages.
+ *
+ * Written by Oudom Pach (OTP220001), Ayush Kafley (axk220167), and Gabriel
+ * Goble (GGG220000) for CS 4485.001 (Senior Design Project) at The University
+ * of Texas at Dallas, starting October 16, 2026.
+ * Oudom Pach OTP220001 10/16/2026 Initial Creation: Root application container and JavaFX stage
+ * Gabriel Goble GGG220000 11/28/2026 Revised: Utilizing an AI tool (Gemini) code was refactored into smaller
+ *                                    routines for better readability and to ensure compliance with
+ *                                    documentation standards. Prompt: Could you help refactor this code
+ *                                    to 1. make it compliant with documentation standards and 2. breakdown
+ *                                    the program into smaller routines for readability?
+ ******************************************************************************/
 package frontend;
 
 import backend.Database.DatabaseManager;
 import backend.Database.TransitionData;
 import backend.Database.WordData;
-import backend.Ingestion.*;
+import backend.Ingestion.CorpusRepository;
+import backend.Ingestion.CorpusTokenizer;
+import backend.Ingestion.DocumentMetadata;
+import backend.Ingestion.GutenbergIngestor;
+import backend.Ingestion.Token;
 import frontend.state.AppState;
-import frontend.state.AppState.CorpusItem;
 import frontend.views.EditorView;
 import frontend.views.ReportsView;
 import frontend.views.VocabularyView;
@@ -15,28 +45,34 @@ import javafx.concurrent.Task;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.Scene;
-import javafx.scene.control.*;
-import javafx.scene.layout.*;
+import javafx.scene.control.Alert;
+import javafx.scene.control.Button;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.Label;
+import javafx.scene.control.ProgressBar;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 
-
 import java.io.File;
 import java.io.IOException;
-import java.util.*;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Objects;
 
-/*
-    MainApp Class:
-    Serves as the root JavaFX application container. It instantiates the shared AppState,
-    constructs the primary BorderPane layout shell, mounts the top header (with asynchronous file ingestion),
-    embeds the three core views inside a TabPane, and binds the bottom status bar.
- */
 public class MainApp extends Application {
-    // Instantiate the central shared state container for the entire application UI
+    // Central shared state container passed to all three UI tabs
     private final AppState state = new AppState();
     private DatabaseManager databaseManager;
     private boolean isDatabaseConnected = false;
 
+    // Immutable transfer object carrying parsed corpus results from worker thread to UI thread
     private record IngestionResult(
             DocumentMetadata metadata,
             String title,
@@ -46,236 +82,352 @@ public class MainApp extends Application {
             boolean savedToDatabase
     ) {}
 
-    /*
-        start Method:
-        Configures and displays the primary application stage, sets up the BorderPane root container,
-        initializes the TabPane with its three modular views, binds the footer status bar, and loads theme.css.
-     */
+    /**************************************************************************
+     * Standard Java entry point that launches the JavaFX application runtime.
+     *
+     * @param args Command-line arguments forwarded to JavaFX.
+     **************************************************************************/
+    public static void main(String[] args) {
+        launch(args);
+    }
+
+    /**************************************************************************
+     * Initializes the database connection, assembles the primary BorderPane
+     * layout with header, three-tab workspace, and status bar, applies the
+     * dark stylesheet, and displays the main application window.
+     *
+     * @param primaryStage Top-level JavaFX stage provided by the runtime.
+     **************************************************************************/
     @Override
-    public void start(Stage stage) {
-        // Oudom Pach OTP220001 11/3/2026 Revised: Connect to MySQL on startup and load persistent database state
-        // Attempt database connection on startup
+    public void start(Stage primaryStage) {
+        connectToDatabase();
+        registerShutdownHook(primaryStage);
+
+        BorderPane rootLayout = new BorderPane();
+        rootLayout.setTop(buildHeader(primaryStage));
+        rootLayout.setCenter(buildMainTabs());
+        rootLayout.setBottom(buildStatusBar());
+
+        Scene mainScene = new Scene(rootLayout, 1280, 800);
+        var stylesheetUrl = getClass().getResource("/theme.css");
+        if (stylesheetUrl != null) {
+            mainScene.getStylesheets().add(Objects.requireNonNull(stylesheetUrl).toExternalForm());
+        }
+
+        primaryStage.setTitle("Sentence Builder");
+        primaryStage.setMinWidth(1000);
+        primaryStage.setMinHeight(700);
+        primaryStage.setScene(mainScene);
+        primaryStage.show();
+    }
+
+    /**************************************************************************
+     * Attempts to connect to MySQL on startup and hydrate shared AppState;
+     * falls back to local in-memory mode if the database is unavailable.
+     **************************************************************************/
+    private void connectToDatabase() {
         try {
             databaseManager = DatabaseManager.createDefault();
             isDatabaseConnected = true;
             state.loadFromDatabase(databaseManager);
-        } catch (Exception ex) {
+        } catch (Exception dbEx) {
             isDatabaseConnected = false;
             databaseManager = null;
-            state.setStatus("MySQL offline — running in local demo mode (" + ex.getMessage() + ")");
+            state.setStatus("MySQL offline — running in local demo mode (" + dbEx.getMessage() + ")");
         }
+    }
 
-        // Clean up connection on exit
-        stage.setOnCloseRequest(e -> {
+    /**************************************************************************
+     * Registers a window close handler to cleanly release the JDBC database
+     * connection when the user exits the application.
+     *
+     * @param primaryStage Primary application stage to monitor for close events.
+     **************************************************************************/
+    private void registerShutdownHook(Stage primaryStage) {
+        primaryStage.setOnCloseRequest(closeEvent -> {
             if (databaseManager != null) {
                 try {
                     databaseManager.close();
-                } catch (Exception ex) {
-                    System.err.println("Error closing database: " + ex.getMessage());
+                } catch (Exception closeEx) {
+                    System.err.println("Error closing database: " + closeEx.getMessage());
                 }
             }
         });
+    }
 
-        // Oudom Pach OTP220001 10/20/2026 Revised: Implemented BorderPane layout with 3-tab navigation shell and theme styling
-        BorderPane root = new BorderPane();
-        root.setTop(buildHeader(stage));
-        //each tab shares the same state and build method returnes node for javafx scene graph subtree, unavailble means tab can't be closed
-        TabPane tabs = new TabPane();
-        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
-        tabs.getTabs().addAll(
+    /**************************************************************************
+     * Creates the non-closable three-tab workspace container, injecting the
+     * shared AppState instance into each view so all tabs remain synchronized.
+     *
+     * @return Configured TabPane containing Editor, Vocabulary, and Reports views.
+     **************************************************************************/
+    private TabPane buildMainTabs() {
+        TabPane workspaceTabs = new TabPane();
+        // Prevent closing tabs because each view represents a permanent application module
+        workspaceTabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        workspaceTabs.getTabs().addAll(
                 new Tab("Editor & Sentence Generator", new EditorView(state).build()),
                 new Tab("Vocabulary & DB Explorer", new VocabularyView(state).build()),
                 new Tab("Reports & Duplicate Audit", new ReportsView(state).build())
         );
-        root.setCenter(tabs);
+        return workspaceTabs;
+    }
 
-        //status bar
-        Label status = new Label();
+    /**************************************************************************
+     * Creates the bottom status bar label and binds its text property to
+     * AppState so status updates from any view appear automatically.
+     *
+     * @return Configured status bar Label.
+     **************************************************************************/
+    private Label buildStatusBar() {
+        Label statusLabel = new Label();
+        statusLabel.textProperty().bind(state.statusTextProperty());
+        statusLabel.getStyleClass().add("status-bar");
+        statusLabel.setMaxWidth(Double.MAX_VALUE);
+        return statusLabel;
+    }
 
-        //observer property here for .bind when any code calls it label automatically updates
-        status.textProperty().bind(state.statusTextProperty());
-        status.getStyleClass().add("status-bar");
-        status.setMaxWidth(Double.MAX_VALUE);
-        root.setBottom(status);
+    /**************************************************************************
+     * Constructs the top navigation header containing application branding,
+     * the MySQL connection badge, live file ingestion progress indicators,
+     * and the corpus import button.
+     *
+     * @param primaryStage Owner stage used when opening the file chooser dialog.
+     * @return Configured HBox header bar.
+     **************************************************************************/
+    private Node buildHeader(Stage primaryStage) {
+        Label brandTitle = UIFactory.label("Sentence Builder", "brand");
+        VBox brandBox = new VBox(5,
+                brandTitle,
+                UIFactory.label("A little probability. Endless possibilities.", "muted"));
 
-        //sets the scene and uses the theme.css to import styling
-        Scene scene = new Scene(root, 1280, 800);
-        var cssUrl = getClass().getResource("/theme.css");
-        if (cssUrl != null) {
-            scene.getStylesheets().add(Objects.requireNonNull(cssUrl).toExternalForm());
+        Label connectionBadge = UIFactory.label(
+                isDatabaseConnected ? "● MySQL Connected" : "○ MySQL Offline (Local Demo)",
+                "badge");
+
+        ProgressBar progressBar = new ProgressBar(0.0);
+        progressBar.setMaxWidth(Double.MAX_VALUE);
+        Label importingStatusLabel = UIFactory.label("Ingestion: Idle", "muted");
+        Label parsedDetailsLabel = UIFactory.label("Select a Project Gutenberg .txt corpus to begin", "muted");
+        VBox ingestionBox = new VBox(5, importingStatusLabel, progressBar, parsedDetailsLabel);
+        ingestionBox.setPrefWidth(330);
+
+        Button importButton = new Button("+ Import .txt Corpus");
+        importButton.getStyleClass().add("primary");
+        importButton.setOnAction(actionEvent ->
+                promptAndImportCorpus(primaryStage, importButton, progressBar,
+                        importingStatusLabel, parsedDetailsLabel));
+
+        HBox headerRow = new HBox(22, brandBox, connectionBadge, UIFactory.spacer(), ingestionBox, importButton);
+        headerRow.setAlignment(Pos.CENTER_LEFT);
+        headerRow.getStyleClass().add("header");
+        return headerRow;
+    }
+
+    /**************************************************************************
+     * Opens a file chooser filtered to .txt files and launches an asynchronous
+     * background worker task to ingest the selected Project Gutenberg corpus.
+     *
+     * @param primaryStage         Owner stage for the modal FileChooser.
+     * @param importButton         Trigger button disabled while ingestion runs.
+     * @param progressBar          Progress bar bound to background byte progress.
+     * @param importingStatusLabel Label displaying live worker status messages.
+     * @param parsedDetailsLabel   Label displaying author and word count summary.
+     **************************************************************************/
+    private void promptAndImportCorpus(Stage primaryStage,
+                                       Button importButton,
+                                       ProgressBar progressBar,
+                                       Label importingStatusLabel,
+                                       Label parsedDetailsLabel) {
+        FileChooser fileChooser = new FileChooser();
+        File defaultDir = new File(System.getProperty("user.dir") + "/documents/project_gutenberg");
+        if (defaultDir.exists()) {
+            fileChooser.setInitialDirectory(defaultDir);
+        }
+        fileChooser.setTitle("Select Project Gutenberg Corpus");
+        fileChooser.getExtensionFilters().add(
+                new FileChooser.ExtensionFilter("Project Gutenberg Text (*.txt)", "*.txt"));
+
+        File selectedFile = fileChooser.showOpenDialog(primaryStage);
+        if (selectedFile == null) {
+            return;
         }
 
-        stage.setTitle("Sentence Builder");
-        stage.setMinWidth(1000);
-        stage.setMinHeight(700);
-        stage.setScene(scene);
-        stage.show();
+        importButton.setDisable(true);
+        progressBar.setProgress(0.0);
+        importingStatusLabel.setText("Opening: " + selectedFile.getName());
+        parsedDetailsLabel.setText("Starting background ingestion...");
+
+        Task<IngestionResult> ingestionTask = createIngestionTask(selectedFile);
+        progressBar.progressProperty().bind(ingestionTask.progressProperty());
+        importingStatusLabel.textProperty().bind(ingestionTask.messageProperty());
+
+        ingestionTask.setOnSucceeded(succeedEvent ->
+                handleIngestionSuccess(ingestionTask.getValue(), importButton, progressBar,
+                        importingStatusLabel, parsedDetailsLabel));
+
+        ingestionTask.setOnFailed(failEvent ->
+                handleIngestionFailure(ingestionTask.getException(), importButton, progressBar,
+                        importingStatusLabel, parsedDetailsLabel));
+
+        // Mark worker as daemon so closing the window never leaves a background thread hanging
+        Thread workerThread = new Thread(ingestionTask);
+        workerThread.setDaemon(true);
+        workerThread.start();
     }
 
-    /*
-        buildHeader Method:
-        Constructs the top navigation and status header. It includes branding, connection indicators,
-        the live file ingestion progress bar and status tracker, and an asynchronous file chooser button
-        to load external Project Gutenberg .txt corpora without blocking the UI thread.
-     */
+    /**************************************************************************
+     * Creates a JavaFX background Task that validates metadata, checks for
+     * duplicate imports, tokenizes the corpus while reporting byte progress,
+     * and batch-persists words and bi-grams to MySQL when connected.
+     *
+     * @param corpusFile Selected Project Gutenberg text file.
+     * @return Configured Task producing an IngestionResult on completion.
+     **************************************************************************/
+    private Task<IngestionResult> createIngestionTask(File corpusFile) {
+        return new Task<>() {
+            @Override
+            protected IngestionResult call() throws Exception {
+                updateMessage("Opening " + corpusFile.getName() + "...");
+                updateProgress(0, 100);
 
-    // Oudom Pach OTP220001 10/20/2026 Revised: Added navigation header with brand and ingestion progress UI
-    //UI factory is called here and creates styled label in one call so we dont have to write any boilerplate
-    private Node buildHeader(Stage stage) {
-        Label title = UIFactory.label("Sentence Builder", "brand");
-        VBox brand = new VBox(5, title, UIFactory.label("A little probability. Endless possibilities.", "muted"));
-        Label connection = UIFactory.label(
-                isDatabaseConnected ? "● MySQL Connected" : "○ MySQL Offline (Local Demo)",
-                "badge"
-        );
-
-        ProgressBar progress = new ProgressBar(0.0);
-        progress.setMaxWidth(Double.MAX_VALUE);
-        Label importing = UIFactory.label("Ingestion: Idle", "muted");
-        Label parsed = UIFactory.label("Select a Project Gutenberg .txt corpus to begin", "muted");
-        VBox ingestion = new VBox(5, importing, progress, parsed);
-        ingestion.setPrefWidth(330);
-
-        // Oudom Pach OTP220001 10/25/2026 Revised: Hooked up GutenbergIngestor and background Task ingestion
-        //this is where connects to backend
-        Button load = new Button("+ Import .txt Corpus");
-        load.getStyleClass().add("primary");
-        load.setOnAction(event -> {
-            FileChooser chooser = new FileChooser();
-            chooser.setInitialDirectory(new File(System.getProperty("user.dir")+ "/documents/project_gutenberg"));
-            chooser.setTitle("Select Project Gutenberg Corpus");
-            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Project Gutenberg Text (*.txt)", "*.txt"));
-            File selected = chooser.showOpenDialog(stage);
-            if (selected == null) return;
-
-            load.setDisable(true);
-            progress.setProgress(0.0);
-            importing.setText("Opening: " + selected.getName());
-            parsed.setText("Starting background ingestion...");
-
-            // Oudom Pach OTP220001 11/08/26 Revised: Preserved JavaFX Task async ingestion with live byte progress, duplicate validation, and MySQL batch persistence over timeline polling
-            // Background worker task to avoid freezing the JavaFX UI
-            Task<IngestionResult> task = new Task<>() {
-                @Override
-                protected IngestionResult call() throws Exception {
-                    updateMessage("Opening " + selected.getName() + "...");
-                    updateProgress(0, 100);
-
-                    GutenbergIngestor ingestor = new GutenbergIngestor();
-                    if (!ingestor.openFile(selected.getAbsolutePath())) {
-                        throw new IOException("File not found or cannot be opened: " + selected.getName());
-                    }
-
-                    updateMessage("Extracting metadata...");
-                    if (!ingestor.extractMetadata()) {
-                        throw new IOException("Project Gutenberg metadata extraction failed: " + selected.getName());
-                    }
-                    // Oudom Pach OTP220001 11/3/2026 Revised: Added MySQL duplicate check and batch persistence for words and transitions
-                    DocumentMetadata meta = ingestor.getMetadata();
-                    String bookTitle = (meta.getTitle() != null && !meta.getTitle().isBlank())
-                            ? meta.getTitle()
-                            : selected.getName();
-
-                    // Prevent duplicate imports into the database
-                    if (isDatabaseConnected && databaseManager != null && databaseManager.hasImportedFile(bookTitle)) {
-                        throw new IllegalStateException("Corpus \"" + bookTitle + "\" has already been imported into the database.");
-                    }
-
-                    updateMessage("Tokenizing & analyzing " + bookTitle + "...");
-
-                    //Ayush Kafley (axk220167) 11/17/2026: Updated to make use of the corpusRepository's helper methods
-                    CorpusTokenizer tokenizer = new CorpusTokenizer(ingestor);
-
-                    //use maps to store words and transitions for batching to avoid
-                    //repeated slow database transactions for every word.
-                    Map<String, WordData> words = new HashMap<>();
-                    Map<String, TransitionData> transitions = new HashMap<>();
-                    long totalBytes = meta.getSizeBytes() > 0 ? meta.getSizeBytes() : selected.length();
-                    //just pass the tokens untouched and update the progressbar
-                    Iterator<Token> tracked = new Iterator<>() {
-                        int seen = 0;
-                        public boolean hasNext() {return tokenizer.hasNext();}
-                        public Token next() {
-                            Token t = tokenizer.next();
-                            if(++seen %1000 == 0) {
-                                long bytesRead = ingestor.getBytesRead();
-                                updateProgress(bytesRead, totalBytes);
-                                updateMessage(String.format("Ingesting: %,d words (%,d KB)...", seen, bytesRead / 1024));
-                            }
-                            return  t;
-                        }
-
-                    };
-
-                    int totalWords = CorpusRepository.getTokens(tracked, words, transitions);
-
-                    boolean savedToDb = false;
-                    if (isDatabaseConnected && databaseManager != null) {
-                        updateMessage(String.format("Persisting %,d words and %,d bi-grams to MySQL...", words.size(), transitions.size()));
-                        databaseManager.batchAdd(words.values(), transitions.values());
-                        databaseManager.addImportedFile(bookTitle, totalWords);
-                        savedToDb = true;
-                    }
-
-                    return new IngestionResult(meta, bookTitle, totalWords, words.values(), transitions.values(), savedToDb);
+                GutenbergIngestor ingestor = new GutenbergIngestor();
+                if (!ingestor.openFile(corpusFile.getAbsolutePath())) {
+                    throw new IOException("File not found or cannot be opened: " + corpusFile.getName());
                 }
-            };
 
-            // Bind task progress & status text directly to UI controls
-            progress.progressProperty().bind(task.progressProperty());
-            importing.textProperty().bind(task.messageProperty());
+                updateMessage("Extracting metadata...");
+                if (!ingestor.extractMetadata()) {
+                    throw new IOException("Project Gutenberg metadata extraction failed: " + corpusFile.getName());
+                }
 
-            task.setOnSucceeded(e -> {
-                progress.progressProperty().unbind();
-                importing.textProperty().unbind();
-                load.setDisable(false);
-                progress.setProgress(1.0);
+                DocumentMetadata metadata = ingestor.getMetadata();
+                String bookTitle = (metadata.getTitle() != null && !metadata.getTitle().isBlank())
+                        ? metadata.getTitle()
+                        : corpusFile.getName();
 
-                IngestionResult result = task.getValue();
-                DocumentMetadata meta = result.metadata();
-                importing.setText("Imported: " + result.title() + " — 100%");
-                parsed.setText(String.format("Author: %s (Book #%d) · %,d words parsed",
-                        meta.getAuthor() != null ? meta.getAuthor() : "Unknown",
-                        meta.getBookNumber(),
-                        result.totalWords()));
+                // Reject duplicate books before tokenizing to prevent inflating corpus frequencies
+                if (isDatabaseConnected && databaseManager != null && databaseManager.hasImportedFile(bookTitle)) {
+                    throw new IllegalStateException(
+                            "Corpus \"" + bookTitle + "\" has already been imported into the database.");
+                }
 
-                state.applyIngestedCorpus(result.title(), result.totalWords(), meta.getSizeBytes(), result.words(), result.transitions());
-                state.setStatus(result.savedToDatabase()
-                        ? "Corpus saved to MySQL and loaded into memory: " + result.title()
-                        : "Corpus loaded into memory (local offline mode): " + result.title());
-            });
+                updateMessage("Tokenizing & analyzing " + bookTitle + "...");
+                CorpusTokenizer tokenizer = new CorpusTokenizer(ingestor);
 
-            task.setOnFailed(e -> {
-                progress.progressProperty().unbind();
-                importing.textProperty().unbind();
-                load.setDisable(false);
-                progress.setProgress(0.0);
+                // Accumulate counts in memory maps so MySQL receives one batch insert instead of per-word queries
+                Map<String, WordData> wordMap = new HashMap<>();
+                Map<String, TransitionData> transitionMap = new HashMap<>();
+                long totalBytes = metadata.getSizeBytes() > 0 ? metadata.getSizeBytes() : corpusFile.length();
 
-                Throwable error = task.getException();
-                String message = error != null ? error.getMessage() : "Unknown error during ingestion";
-                importing.setText("Import failed");
-                parsed.setText(message);
-                state.setStatus("Unable to read file: " + message);
+                // Wrap the token stream to update the UI progress bar every 1,000 tokens without flooding FX
+                Iterator<Token> trackedTokens = new Iterator<>() {
+                    int tokensSeen = 0;
 
-                Alert alert = new Alert(Alert.AlertType.WARNING, message, ButtonType.OK);
-                alert.setTitle("Import Notice");
-                alert.setHeaderText("Corpus Ingestion Notice");
-                alert.showAndWait();
-            });
+                    @Override
+                    public boolean hasNext() {
+                        return tokenizer.hasNext();
+                    }
 
-            Thread thread = new Thread(task);
-            thread.setDaemon(true);
-            thread.start();
-        });
+                    @Override
+                    public Token next() {
+                        Token nextToken = tokenizer.next();
+                        if (++tokensSeen % 1000 == 0) {
+                            long bytesRead = ingestor.getBytesRead();
+                            updateProgress(bytesRead, totalBytes);
+                            updateMessage(String.format("Ingesting: %,d words (%,d KB)...",
+                                    tokensSeen, bytesRead / 1024));
+                        }
+                        return nextToken;
+                    }
+                };
 
-        HBox row = new HBox(22, brand, connection, UIFactory.spacer(), ingestion, load);
-        row.setAlignment(Pos.CENTER_LEFT);
-        row.getStyleClass().add("header");
-        return row;
+                int totalWords = CorpusRepository.getTokens(trackedTokens, wordMap, transitionMap);
+
+                boolean savedToDb = false;
+                if (isDatabaseConnected && databaseManager != null) {
+                    updateMessage(String.format("Persisting %,d words and %,d bi-grams to MySQL...",
+                            wordMap.size(), transitionMap.size()));
+                    databaseManager.batchAdd(wordMap.values(), transitionMap.values());
+                    databaseManager.addImportedFile(bookTitle, totalWords);
+                    savedToDb = true;
+                }
+
+                return new IngestionResult(
+                        metadata, bookTitle, totalWords,
+                        wordMap.values(), transitionMap.values(), savedToDb);
+            }
+        };
     }
 
-    // Standard Java main entry point that launches the JavaFX application runtime
-    public static void main(String[] args) {
-        launch(args);
+    /**************************************************************************
+     * Unbinds progress controls, updates header metadata labels, and merges
+     * newly parsed corpus statistics into shared AppState after a successful
+     * background import.
+     *
+     * @param result               Parsed words, transitions, and book metadata.
+     * @param importButton         Import button to re-enable.
+     * @param progressBar          Progress bar to unbind and set to 100%.
+     * @param importingStatusLabel Status label to unbind and display completion.
+     * @param parsedDetailsLabel   Details label displaying author and word count.
+     **************************************************************************/
+    private void handleIngestionSuccess(IngestionResult result,
+                                        Button importButton,
+                                        ProgressBar progressBar,
+                                        Label importingStatusLabel,
+                                        Label parsedDetailsLabel) {
+        progressBar.progressProperty().unbind();
+        importingStatusLabel.textProperty().unbind();
+        importButton.setDisable(false);
+        progressBar.setProgress(1.0);
+
+        DocumentMetadata metadata = result.metadata();
+        importingStatusLabel.setText("Imported: " + result.title() + " — 100%");
+        parsedDetailsLabel.setText(String.format("Author: %s (Book #%d) · %,d words parsed",
+                metadata.getAuthor() != null ? metadata.getAuthor() : "Unknown",
+                metadata.getBookNumber(),
+                result.totalWords()));
+
+        state.applyIngestedCorpus(
+                result.title(),
+                result.totalWords(),
+                metadata.getSizeBytes(),
+                result.words(),
+                result.transitions());
+
+        state.setStatus(result.savedToDatabase()
+                ? "Corpus saved to MySQL and loaded into memory: " + result.title()
+                : "Corpus loaded into memory (local offline mode): " + result.title());
+    }
+
+    /**************************************************************************
+     * Unbinds progress controls, resets the progress bar, logs the error to
+     * the status bar, and displays a warning dialog when corpus import fails.
+     *
+     * @param error                Exception thrown by the ingestion worker task.
+     * @param importButton         Import button to re-enable.
+     * @param progressBar          Progress bar to unbind and reset to 0%.
+     * @param importingStatusLabel Status label to unbind and mark as failed.
+     * @param parsedDetailsLabel   Details label displaying the error message.
+     **************************************************************************/
+    private void handleIngestionFailure(Throwable error,
+                                        Button importButton,
+                                        ProgressBar progressBar,
+                                        Label importingStatusLabel,
+                                        Label parsedDetailsLabel) {
+        progressBar.progressProperty().unbind();
+        importingStatusLabel.textProperty().unbind();
+        importButton.setDisable(false);
+        progressBar.setProgress(0.0);
+
+        String errorMessage = (error != null) ? error.getMessage() : "Unknown error during ingestion";
+        importingStatusLabel.setText("Import failed");
+        parsedDetailsLabel.setText(errorMessage);
+        state.setStatus("Unable to read file: " + errorMessage);
+
+        Alert warningDialog = new Alert(Alert.AlertType.WARNING, errorMessage, ButtonType.OK);
+        warningDialog.setTitle("Import Notice");
+        warningDialog.setHeaderText("Corpus Ingestion Notice");
+        warningDialog.showAndWait();
     }
 }
