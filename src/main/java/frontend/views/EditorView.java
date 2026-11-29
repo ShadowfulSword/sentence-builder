@@ -1,20 +1,28 @@
 // Oudom Pach OTP220001 10/20/2026 Initial Creation: Composition text editor and sentence generator tab
 // Ayush Kafley axk220167 11/05/2026 Revised: Integrated DbRunner for database-driven random word selection
+// Andrew Park AXP220253 11/16/2026 Revised: Implemented spinner UI for temperature algo driven sentence gen
+// Oudom Pach OTP220001 11/19/26 Revised: Bug fix to remove trailing space when inserting suggested word
 package frontend.views;
 
 import backend.Database.DatabaseManager;
+import backend.Ingestion.CorpusRepository;
+import backend.Ingestion.GutenbergIngestor;
+import backend.Ingestion.TextSanitizer;
+import backend.Database.TransitionData;
 import frontend.DbRunner;
 import frontend.UIFactory;
 import frontend.state.AppState;
 import frontend.state.AppState.LogItem;
 import javafx.collections.FXCollections;
 import javafx.geometry.Pos;
+import javafx.collections.ListChangeListener;
 import javafx.geometry.Side;
 import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.input.KeyCode;
 import javafx.scene.layout.*;
 
+import java.sql.SQLException;
 import java.util.*;
 
 /* Tab 1:
@@ -42,7 +50,13 @@ public class EditorView {
         // Holds the top suggested word so typing TAB automatically chooses it
         final String[] topWordForTab = new String[1];
 
+        ComboBox<String> algorithm = new ComboBox<>(FXCollections.observableArrayList("Weighted Probabilistic", "Temperature"));
+        algorithm.getSelectionModel().selectFirst();
+        algorithm.setMaxWidth(Double.MAX_VALUE);
+
+
         // The editor.text listener watches every character and predicts the next word when space is typed
+        //Ayush kafley axk220167 11/12/2026 updated so the lastword uses TextSanitizer's sanitize
         ContextMenu suggestions = new ContextMenu();
         editor.textProperty().addListener((o, old, value) -> {
             suggestions.hide();
@@ -54,29 +68,32 @@ public class EditorView {
 
                 if (!textBeforeCaret.isEmpty()) {
                     int lastSpace = textBeforeCaret.lastIndexOf(' ');
-                    String lastWord = (lastSpace == -1 ? textBeforeCaret : textBeforeCaret.substring(lastSpace + 1))
-                            .toLowerCase()
-                            .replaceAll("[^\\p{L}\\p{N}']", "");
+                    String lastWord = TextSanitizer.sanitize(lastSpace == -1 ? textBeforeCaret : textBeforeCaret.substring(lastSpace + 1));
 
-                    Map<String, Integer> nextWords = state.getTransitions().get(lastWord);
+                    ArrayList<TransitionData> nextWords = state.getTransitions("Temperature".equals(algorithm.getValue()), lastWord);
                     if (nextWords != null && !nextWords.isEmpty()) {
                         suggestions.getItems().clear();
 
-                        int totalSum = nextWords.values().stream().mapToInt(Integer::intValue).sum();
-                        List<Map.Entry<String, Integer>> sorted = new ArrayList<>(nextWords.entrySet());
-                        sorted.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+                        long totalSum = 0;
+                        for(TransitionData t : nextWords)
+                            totalSum += t.getFrequency();
 
-                        topWordForTab[0] = sorted.get(0).getKey();
-                        int limit = Math.min(5, sorted.size());
+                        System.out.println(totalSum);
 
-                        for (int i = 0; i < limit; i++) {
-                            Map.Entry<String, Integer> entry = sorted.get(i);
-                            String choice = entry.getKey();
-                            double pct = (entry.getValue() * 100.0) / Math.max(1, totalSum);
 
-                            MenuItem item = new MenuItem(String.format("%d.  %-15s (%4.1f%%)", i + 1, choice, pct));
+                        topWordForTab[0] = nextWords.getFirst().getNextWord();
+                        int limit = Math.min(5, nextWords.size());
+
+                        for (int wordChoice = 0; wordChoice < limit; wordChoice++) {
+                            TransitionData entry = nextWords.get(wordChoice);
+                            String choice = entry.getNextWord();
+                            System.out.println(choice + " " + entry.getFrequency());
+                            double pct = (entry.getFrequency() * 100.0) / Math.max(1, totalSum);
+
+                            MenuItem item = new MenuItem(String.format("%d.  %-15s (%4.1f%%)", wordChoice + 1, choice, pct));
+                            // Oudom Pach OTP220001 11/19/26 Bug fix: Removed extra trailing space after inserted suggested word
                             item.setOnAction(e -> {
-                                editor.insertText(editor.getCaretPosition(), choice + " ");
+                                editor.insertText(editor.getCaretPosition(), choice);
                                 suggestions.hide();
                             });
                             suggestions.getItems().add(item);
@@ -87,14 +104,61 @@ public class EditorView {
             }
         });
 
+        // Oudom Pach OTP220001 11/19/26 Bug fix: Removed extra trailing space on TAB auto-complete
         // Listens for TAB when suggestions are open to accept the top word; ESC dismisses
         editor.setOnKeyPressed(e -> {
             if (e.getCode() == KeyCode.TAB && suggestions.isShowing() && topWordForTab[0] != null) {
                 e.consume();
                 suggestions.hide();
-                editor.insertText(editor.getCaretPosition(), topWordForTab[0] + " ");
+                editor.insertText(editor.getCaretPosition(), topWordForTab[0]);
             } else if (e.getCode() == KeyCode.ESCAPE) {
                 suggestions.hide();
+            }
+        });
+
+        //written by Ayush Kafley (axk220167)
+        //ingest a full sentence once the user finishes it with (./!/?)
+        final int[] ingestedUpTo = {0};
+        editor.textProperty().addListener((o, oldV, newV) ->{
+            if(newV == null){
+                ingestedUpTo[0] = 0;
+                return;
+            }
+
+            //text changed via add to text or clear
+            if(!editor.isFocused()){
+                ingestedUpTo[0] = newV.length();
+                return;
+            }
+
+            //text was delteted
+            if(newV.length() < ingestedUpTo[0])
+                ingestedUpTo[0] = newV.length();
+
+            //single char typed
+            if(oldV == null || newV.length() != oldV.length() + 1)
+                return;
+
+            //where was the char inserted
+            int i = 0;
+            while((i < oldV.length()) && (oldV.charAt(i) == newV.charAt(i)))
+                i++;
+
+            //added char was inside already ingested sentence -> change the marker
+            if(i < ingestedUpTo[0]){
+                ingestedUpTo[0] ++;
+                return;
+            }
+
+            char c = newV.charAt(i);
+            if(c == '.' || c == '!' || c == '?'){
+                //check if . means abbriviations and not end of sentence
+                if(c == '.' && endsWithAbb(newV, i))
+                    return;
+                String sentence = newV.substring(ingestedUpTo[0], i + 1); //mark new sentane -> since last ingested
+                ingestedUpTo[0] = i + 1;
+                if(!sentence.isBlank())
+                    selfIngest(List.of(sentence));
             }
         });
 
@@ -123,7 +187,7 @@ public class EditorView {
                 .max(Comparator.comparingInt(AppState.WordItem::starts))
                 .map(AppState.WordItem::text)
                 .orElse("it");
-        String formattedStart = (defaultStartingWord == null || defaultStartingWord.isEmpty())
+        String formattedStart = (defaultStartingWord.isEmpty())
                 ? "It"
                 : Character.toUpperCase(defaultStartingWord.charAt(0)) + defaultStartingWord.substring(1);
 
@@ -151,9 +215,30 @@ public class EditorView {
         startRow.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(starting, Priority.ALWAYS);
 
-        ComboBox<String> algorithm = new ComboBox<>(FXCollections.observableArrayList("Weighted Probabilistic", "Random / Alternative"));
-        algorithm.getSelectionModel().selectFirst();
-        algorithm.setMaxWidth(Double.MAX_VALUE);
+
+        Spinner<Double> tempSpinner = new Spinner<>(0, 5, 1.0, 0.1);
+        tempSpinner.setEditable(true);
+        tempSpinner.setPrefWidth(75);
+        tempSpinner.setMinWidth(65);
+        tempSpinner.disableProperty().bind(algorithm.valueProperty().isEqualTo("Weighted Probabilistic"));
+
+        // Restrict input to non-negative decimal digits only
+        tempSpinner.getEditor().setTextFormatter(new TextFormatter<Double>(change ->
+            change.getControlNewText().matches("\\d*(\\.\\d*)?") ? change : null));
+
+        // Commit typed value when focus is lost, revert to 1.0 if empty/invalid
+        tempSpinner.focusedProperty().addListener((o, wasFocused, isNowFocused) -> {
+            if (!isNowFocused) {
+                try {
+                    tempSpinner.commitValue();
+                    state.setTemperature(tempSpinner.getValue());
+                } catch (Exception ex) {
+                    tempSpinner.getValueFactory().setValue(1.0);
+                    tempSpinner.getEditor().setText("1.0");
+                }
+            }
+        });
+        VBox tempBox = new VBox(5, new Label("Temp"), tempSpinner);
 
         Spinner<Integer> count = new Spinner<>(1, 25, 5);
         //Oudom Pach OTP220001 11/12/2026 Revised batch count field to type in it.
@@ -215,31 +300,55 @@ public class EditorView {
         //Oudom Pach OTP220001 11/12/2026 Added:
         // If the database is connected and has words, generate an initial batch using real Markov probabilities
         if (!state.getWords().isEmpty()) {
-            for (int i = 0; i < 5; i++) {
-                generated.add(state.generateMockSentence(starting.getText(), true));
+            for (int ix = 0; ix < 5; ix++) {
+                generated.add(state.generateSentence(starting.getText(), false, 1.0f));
             }
         }
         render.run();
 
         // Oudom Pach OTP220001 11/3/2026 Revised: Connected sentence generation to Markov algorithm and self-ingestion
         // Logic for generating sentences using the active algorithm
+        // Ayush Kafley axk220116 11/18/2026: updated self ingestion and saving to DB
         Button generate = UIFactory.button("Generate Sentences", "primary", () -> {
             try {
                 count.commitValue();
+                tempSpinner.commitValue();
             } catch (Exception ignored) {}
             generated.clear();
-            for (int i = 0; i < count.getValue(); i++) {
-                String sentence = state.generateMockSentence(starting.getText(), algorithm.getValue().startsWith("Weighted"));
+
+            boolean useTemp = "Temperature".equals(algorithm.getValue());
+            float tempVal = tempSpinner.getValue().floatValue();
+
+            for (int iSen = 0; iSen < count.getValue(); iSen++) {
+                String sentence = state.generateSentence(starting.getText(), useTemp, tempVal);
                 generated.add(sentence);
                 state.getHistory().add(new LogItem(sentence, UIFactory.now(), algorithm.getValue()));
-                if (selfIngest.isSelected()) state.selfIngestSentence(sentence);
             }
+            //save to the DB
+            List<String> batchSentence = new ArrayList<>(generated);
+            String algo = algorithm.getValue();
+            boolean ingest = selfIngest.isSelected();
+            if(state.isDatabaseConnected()){
+                dbRunner.rundb(db -> {
+                    db.addGeneratedSentences(batchSentence, algo, ingest);
+                    return ingest ? CorpusRepository.ingestSentences(db, batchSentence) : null;
+                }, result -> {
+                    state.notifiDataChanged(); //signal that the generated sentances have been added to the DB for report
+                    if(result == null || result.totalWords() == 0){
+                        state.setStatus("Saved " + batchSentence.size() + " generated Sentances");
+                        return;
+                    }
+                    state.applyIngestedWords(result.words(), result.transitions());
+                    state.setStatus("Saved " + batchSentence.size() + " generated sentences ");
+                }, "Could not save generated sentances: ");
+            } else if (ingest)
+                selfIngest(batchSentence); //pass to save offline in memory
             render.run();
         });
         //Oudom Pach OTP220001 11/12/2026: Hbox to set alignment
         generate.setMinWidth(Region.USE_PREF_SIZE);
 
-        HBox controls = new HBox(10, algoBox, countBox, generate);
+        HBox controls = new HBox(10, algoBox, tempBox, countBox, generate);
         controls.setAlignment(Pos.BOTTOM_LEFT);
 
         ScrollPane list = new ScrollPane(batch);
@@ -249,9 +358,9 @@ public class EditorView {
 
         HBox actions = new HBox(10,
                 UIFactory.button("Add Selected to Body of Text", "", () -> {
-                    for (int i = 0; i < generated.size(); i++) {
-                        if (i < selections.size() && selections.get(i).isSelected()) {
-                            appendToEditor(generated.get(i));
+                    for (int sentenceId = 0; sentenceId < generated.size(); sentenceId++) {
+                        if (sentenceId < selections.size() && selections.get(sentenceId).isSelected()) {
+                            appendToEditor(generated.get(sentenceId));
                         }
                     }
                 }),
@@ -276,5 +385,35 @@ public class EditorView {
     private void appendToEditor(String sentence) {
         editor.appendText((editor.getText().endsWith(" ") || editor.getText().isEmpty() ? "" : " ") + sentence + " ");
         state.setStatus("Added to composition");
+    }
+
+    //helper method to hand the generated sentances to the runner then update memory on successful saves
+    private void selfIngest(List<String> sentances) {
+        if(state.isDatabaseConnected()){
+            dbRunner.rundb(db -> CorpusRepository.ingestSentences(db, sentances), result -> {
+                if(result.totalWords() == 0)
+                    return;
+                state.applyIngestedWords(result.words(), result.transitions());
+                state.setStatus("Self-ingested " + result.totalWords() + " words into the Database");
+            }, "Could not self-ingest: ");
+        } else {
+            //if no DB then keep it in memory only
+            try {
+                CorpusRepository.SentanceResult result = CorpusRepository.ingestSentences(null, sentances);
+                state.applyIngestedWords(result.words(), result.transitions());
+                state.setStatus(("Self-ingested " + result.totalWords() + " words into the Database"));
+            } catch (SQLException e){
+                state.setStatus("Could not self-ingest: " + e.getMessage());
+            }
+        }
+    }
+
+    //helper method to check if the period belongs to a abbrivation
+    private static boolean endsWithAbb(String text, int index){
+        int start = index;
+        while(start > 0 && !Character.isWhitespace(text.charAt(start - 1)))
+            start --;
+        String word = text.substring(start, index).toLowerCase(Locale.ROOT);
+        return GutenbergIngestor.ABBREVIATIONS.contains(word);
     }
 }

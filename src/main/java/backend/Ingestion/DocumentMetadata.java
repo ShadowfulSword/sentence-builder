@@ -1,4 +1,4 @@
-/*
+/* CS 4485.0W1 - Senior Design Project
 * Document Metadata Class
 * As it sounds, stores metadata information collected from Project Gutenberg
 * documents. Will be created by a GutenbergIngestor object upon first opening

@@ -1,10 +1,17 @@
 // Oudom Pach OTP220001 10/20/2026 Initial Creation: Central observable application state container
+// Andrew Park AXP220253 11/16/2026 Updated to add in probabilistic and temperature algos for sentence gen
+
 package frontend.state;
 
 import backend.Database.DatabaseManager;
 import backend.Database.TransitionData;
 import backend.Database.WordData;
+import backend.Ingestion.TextSanitizer;
+import backend.ProbabilisticGenerator;
+import backend.TemperatureGenerator;
 import frontend.UIFactory;
+import javafx.beans.property.IntegerProperty;
+import javafx.beans.property.SimpleIntegerProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import javafx.collections.FXCollections;
@@ -43,6 +50,10 @@ public class AppState {
     // Active DatabaseManager reference (null if offline / demo mode)
     private DatabaseManager databaseManager;
 
+    // Generation algorithms for sentence building
+    private final ProbabilisticGenerator probGenerator = new ProbabilisticGenerator(null);
+    private final TemperatureGenerator tempGenerator = new TemperatureGenerator(null);
+
     public static final String[] SAMPLES = { //using sample strings for now
             "It is a truth universally acknowledged that a single man in possession of a good fortune must be in want of a wife.",
             "It is not what we say or think that defines us but what we do.",
@@ -69,20 +80,34 @@ public class AppState {
     public ObservableList<WordItem> getWords() { return words; }
     public ObservableList<LogItem> getHistory() { return history; }
     public ObservableList<CorpusItem> getCorpora() { return corpora; }
-    public Map<String, Map<String, Integer>> getTransitions() { return transitions; }
+    public Map<String, Map<String, Integer>> getTransitions() {return transitions;}
+    public ArrayList<TransitionData> getTransitions(Boolean isTemp, String currentWord) {
+        if(isTemp)
+            return tempGenerator.getTransitions(new WordData(currentWord));
+        else
+            return probGenerator.getTransitions(new WordData(currentWord));
+    }
+    public void setTemperature(double temperature) {tempGenerator.setTemperature((float)temperature);}
     public StringProperty statusTextProperty() { return statusText; }
     // Updates the footer status bar message across the application
     public void setStatus(String message) { statusText.set(message); }
 
     // Oudom Pach OTP220001 11/3/2026 Revised: Added MySQL connection handling and database hydration for words and transitions
     public DatabaseManager getDatabaseManager() { return databaseManager; }
-    public void setDatabaseManager(DatabaseManager databaseManager) { this.databaseManager = databaseManager; }
+    public void setDatabaseManager(DatabaseManager databaseManager) {
+        this.databaseManager = databaseManager;
+        this.probGenerator.setDatabaseManager(databaseManager);
+        this.tempGenerator.setDatabaseManager(databaseManager);
+    }
     public boolean isDatabaseConnected() { return databaseManager != null; }
 
     // Oudom Pach OTP220001 11/08/26 Revised: Hydrates in-memory state using getImportedFileRecords and getAllWordData to coexist with PR #70 query records
     // Hydrates the AppState directly from MySQL tables (words, transitions, imported_files)
     public void loadFromDatabase(DatabaseManager db) throws SQLException {
         this.databaseManager = db;
+        this.probGenerator.setDatabaseManager(db);
+        this.tempGenerator.setDatabaseManager(db);
+
         List<DatabaseManager.ImportedFileRecord> files = db.getImportedFileRecords();
         List<WordData> dbWords = db.getAllWordData();
         List<TransitionData> dbTransitions = db.getAllTransitions();
@@ -121,8 +146,20 @@ public class AppState {
     }
 
     // Merges newly ingested corpus data into in-memory collections and adds file to history
+    //Ayush Kafley axk220167 11/18/2026: Split to a helper function to ingestwords then add files to the list seperately
+    //for the use of selfIngest in EditorView which does not provide titles
     public void applyIngestedCorpus(String bookTitle, int totalWords, long sizeBytes,
                                     Collection<WordData> newWords, Collection<TransitionData> newTransitions) {
+
+        //call helper to ingest the words + transitions
+        applyIngestedWords(newWords, newTransitions);
+        // Add to imported files list
+        corpora.add(0, new CorpusItem(bookTitle, String.format("%,d words", totalWords), UIFactory.now()));
+    }
+
+    //Ayush Kafley axk220167: Helper function to merge words + transdition into in-memory collection; file ingestion handled in applyIngestedCorpus
+    //code copied/extracted straight from applyINgestedCorpus
+    public void applyIngestedWords(Collection<WordData> newWords, Collection<TransitionData> newTransitions){
         // Merge transitions
         for (TransitionData t : newTransitions) {
             transitions.computeIfAbsent(t.getWord(), k -> new HashMap<>())
@@ -147,15 +184,13 @@ public class AppState {
             updatedList.add(new WordItem(w, c[0], c[1], c[2], follows));
         });
         words.setAll(updatedList);
-
-        // Add to imported files list
-        corpora.add(0, new CorpusItem(bookTitle, String.format("%,d words", totalWords), UIFactory.now()));
     }
 
     // Oudom Pach OTP220001 11/3/2026 Revised: Added self-ingestion to persist generated sentences to MySQL and UI state
     // Self-ingests a generated sentence into both the database (if connected) and in-memory collections
+    // Ayush Kafley axk220167 11/12/2026: revised to use TextSanitizer for consistency
     public void selfIngestSentence(String sentence) {
-        String clean = sentence.toLowerCase().replaceAll("[^\\p{L}\\p{N}' ]", " ").trim();
+        String clean = TextSanitizer.sanitize(sentence);
         if (clean.isEmpty()) return;
         String[] tokens = clean.split("\\s+");
         if (tokens.length == 0) return;
@@ -241,6 +276,26 @@ public class AppState {
         List<WordItem> updated = new ArrayList<>();
         counts.forEach((w, c) -> updated.add(new WordItem(w, c[0], c[1], c[2], transitions.getOrDefault(w, Map.of()).size())));
         words.setAll(updated);
+    }
+
+    // Sentence Generators
+    // Uses the probabilistic or temperature algorithms to pick words and create sentences
+    public String generateSentence(String first, boolean useTemperature, float temperature) {
+        if (databaseManager != null) {
+            if (useTemperature) {
+                tempGenerator.setTemperature(temperature);
+                String s = tempGenerator.generateSentence(first, 24);
+                if (s != null)
+                    return s;
+            } else {
+                String s = probGenerator.generateSentence(first, 24);
+                if (s != null)
+                    return s;
+            }
+        }
+
+        // Fallback to mock sentence generator if MySQL is disconnected
+        return generateMockSentence(first, !useTemperature);
     }
 
     // Mock Sentence Generator (To be replaced by Backend Strategy classes later)
@@ -329,4 +384,9 @@ public class AppState {
         counts.forEach((w, c) -> updated.add(new WordItem(w, c[0], c[1], c[2], transitions.getOrDefault(w, Map.of()).size())));
         words.setAll(updated);
     }
+
+    //using intgegerProtperty lets us auto update on changes
+    private final IntegerProperty dataVersion = new SimpleIntegerProperty(0);
+    public IntegerProperty dataVersionProperty() {return dataVersion;} //check for what version we're at (cross checking)
+    public void notifiDataChanged() {dataVersion.set(dataVersion.get() + 1);} //signal an upadte
 }

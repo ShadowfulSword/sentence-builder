@@ -1,4 +1,4 @@
-/*
+/* CS 4485.0W1 - Senior Design Project
 *  WordData Class
 *
 * This class is the definition for the info a word needs for the database. One "word" is

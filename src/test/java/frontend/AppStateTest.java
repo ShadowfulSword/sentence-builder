@@ -3,10 +3,12 @@ package frontend;
 
 import backend.Database.TransitionData;
 import backend.Database.WordData;
+import backend.Ingestion.CorpusRepository;
 import frontend.state.AppState;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.sql.SQLException;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -42,9 +44,13 @@ public class AppStateTest {
     }
 
     @Test
-    void testSelfIngestSentenceUpdatesWordsAndTransitions() {
-        String sentence = "Whales swim fast.";
-        state.selfIngestSentence(sentence);
+    void testSelfIngestSentenceUpdatesWordsAndTransitions() throws SQLException {
+        List<String> sentence = List.of("Whales swim fast.");
+
+        //updated after reworking selfIngest
+        CorpusRepository.SentanceResult result = CorpusRepository.ingestSentences(null, sentence);
+        state.applyIngestedWords(result.words(), result.transitions());
+        assertEquals(3, result.totalWords());
 
         assertTrue(state.getWords().stream().anyMatch(w -> w.text().equals("whales")));
         assertTrue(state.getWords().stream().anyMatch(w -> w.text().equals("swim")));
@@ -85,5 +91,37 @@ public class AppStateTest {
         assertNotNull(defaultSentence);
         assertTrue(defaultSentence.startsWith("It"));
         assertTrue(defaultSentence.endsWith("."));
+    }
+
+    // Oudom Pach OTP220001 11/17/2026 Issue #25: Test AppState.generateSentence delegation to Probabilistic and Temperature generators
+    @Test
+    void testGenerateSentenceDelegationAndFallback() {
+        // When database is disconnected, generateSentence should fallback gracefully to mock generation
+        String sentenceFallbackProb = state.generateSentence("whale", false, 1.0f);
+        assertNotNull(sentenceFallbackProb);
+        assertTrue(sentenceFallbackProb.startsWith("Whale"));
+        assertTrue(sentenceFallbackProb.endsWith("."));
+
+        String sentenceFallbackTemp = state.generateSentence("whale", true, 0.5f);
+        assertNotNull(sentenceFallbackTemp);
+        assertTrue(sentenceFallbackTemp.startsWith("Whale"));
+        assertTrue(sentenceFallbackTemp.endsWith("."));
+
+        // When connected to TestDatabaseManager
+        backend.TestDatabaseManager testDb = new backend.TestDatabaseManager();
+        testDb.addWord(new WordData("whale", 10, 5, 0));
+        testDb.addWord(new WordData("ocean", 5, 0, 5));
+        testDb.addTransition("whale", "ocean", 4);
+
+        state.setDatabaseManager(testDb);
+        String sentenceDb = state.generateSentence("whale", false, 1.0f);
+        assertNotNull(sentenceDb);
+        assertTrue(sentenceDb.startsWith("Whale"));
+        assertTrue(sentenceDb.endsWith("."));
+
+        String sentenceDbTemp = state.generateSentence("whale", true, 0.0001f);
+        assertNotNull(sentenceDbTemp);
+        assertTrue(sentenceDbTemp.startsWith("Whale"));
+        assertTrue(sentenceDbTemp.endsWith("."));
     }
 }
