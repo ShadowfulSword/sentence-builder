@@ -68,6 +68,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class EditorView {
     private final AppState state;
@@ -333,7 +334,8 @@ public class EditorView {
     private VBox buildGeneratorPanel() {
         TextField startingField = new TextField(resolveInitialStartingWord());
         startingField.setPromptText("Starting word");
-        HBox startRow = buildStartingWordRow(startingField);
+        CheckBox randomStartingWordsCheck = new CheckBox("Randomize starting words");
+        HBox startRow = buildStartingWordRow(startingField, randomStartingWordsCheck);
 
         Spinner<Double> tempSpinner = createTemperatureSpinner();
         Spinner<Integer> countSpinner = createBatchCountSpinner();
@@ -352,7 +354,7 @@ public class EditorView {
         renderSentenceBatch(batchContainer, cardCheckboxes, generatedSentences);
 
         Button generateBtn = UIFactory.button("Generate Sentences", "primary", () ->
-                generateSentenceBatch(startingField, tempSpinner, countSpinner, selfIngestCheck,
+                generateSentenceBatch(startingField, randomStartingWordsCheck, tempSpinner, countSpinner, selfIngestCheck,
                         batchContainer, cardCheckboxes, generatedSentences));
         generateBtn.setMinWidth(Region.USE_PREF_SIZE);
 
@@ -365,8 +367,10 @@ public class EditorView {
 
         HBox batchActionsRow = buildBatchActionsRow(cardCheckboxes, generatedSentences);
 
+        HBox checkboxRow = new HBox(15, selfIngestCheck, UIFactory.spacer(), randomStartingWordsCheck);
+
         return UIFactory.panel("Sentence generator",
-                startRow, controlsRow, selfIngestCheck,
+                startRow, controlsRow, checkboxRow,
                 UIFactory.label("GENERATED BATCH", "eyebrow"), batchScrollPane, batchActionsRow);
     }
 
@@ -388,12 +392,16 @@ public class EditorView {
 
     /**************************************************************************
      * Builds the starting word input row with a Random Word button that queries
-     * the database when online or falls back to in-memory corpus words offline.
+     * the database when online or falls back to in-memory corpus words offline and
+     * Random Starting Word CheckBox which disables the button and TextField and
+     * tells the generator to give each sentence a unique random starting word.
      *
      * @param startingField TextField holding the seed word for generation.
+     * @param randomStartingWordsCheck CheckBox signifying whether each sentence
+     *                                 gets its own random starting word.
      * @return Configured HBox row.
      **************************************************************************/
-    private HBox buildStartingWordRow(TextField startingField) {
+    private HBox buildStartingWordRow(TextField startingField, CheckBox randomStartingWordsCheck) {
         Button randomWordBtn = UIFactory.button("Random Word", "", () -> {
             if (state.isDatabaseConnected()) {
                 dbRunner.rundb(DatabaseManager::getRandomWord, word -> {
@@ -408,6 +416,20 @@ public class EditorView {
                 startingField.setText(Character.toUpperCase(picked.charAt(0)) + picked.substring(1));
             }
         });
+
+        randomStartingWordsCheck.selectedProperty().addListener((observable, oldValue, newValue) -> {
+            if(newValue)
+            {
+                startingField.setDisable(true);
+                randomWordBtn.setDisable(true);
+            }
+            else
+            {
+                startingField.setDisable(false);
+                randomWordBtn.setDisable(false);
+            }
+        });
+
 
         Label startLabel = new Label("Starting Word");
         startLabel.setMinWidth(Region.USE_PREF_SIZE);
@@ -513,6 +535,7 @@ public class EditorView {
      * @param generatedSentences Mutable list storing the current batch text.
      **************************************************************************/
     private void generateSentenceBatch(TextField startingField,
+                                       CheckBox randomStartingWordsCheck,
                                        Spinner<Double> tempSpinner,
                                        Spinner<Integer> countSpinner,
                                        CheckBox selfIngestCheck,
@@ -531,12 +554,64 @@ public class EditorView {
         boolean useTemperature = "Temperature".equals(selectedAlgo);
         float temperatureVal = tempSpinner.getValue().floatValue();
 
-        for (int sentenceIdx = 0; sentenceIdx < countSpinner.getValue(); sentenceIdx++) {
-            String sentence = state.generateSentence(startingField.getText(), useTemperature, temperatureVal);
-            generatedSentences.add(sentence);
-            state.getHistory().add(new LogItem(sentence, UIFactory.now(), selectedAlgo));
+        boolean randomize = randomStartingWordsCheck.isSelected();
+        //if the database is working, grab all random starting words
+        //at once before generating all the sentences
+        if(randomize && state.isDatabaseConnected()) {
+            dbRunner.rundb(db -> {
+                List<String> randomStarters = new ArrayList<>(countSpinner.getValue());
+                for(int sentenceIdx = 0; sentenceIdx < countSpinner.getValue(); sentenceIdx++) {
+                    String word = db.getRandomWord();
+                    //word "I" serves as a fallback in case word cannot be gotten.
+                    randomStarters.add(word != null ? (word) : "I");
+                }
+                return randomStarters;
+            }, starters -> {
+                for(String word : starters) {
+                    String sentence = state.generateSentence(word, useTemperature, temperatureVal);
+                    generatedSentences.add(sentence);
+                    state.getHistory().add(new LogItem(sentence, UIFactory.now(), selectedAlgo));
+                }
+                persistAndRenderSentenceBatch(selfIngestCheck, batchContainer, cardCheckboxes, generatedSentences, selectedAlgo);
+            }, "Could not get random words from DB: ");
         }
+        else
+        {
+            String startingWord = startingField.getText();
+            startingWord = Character.toUpperCase(startingWord.charAt(0)) + startingWord.substring(1);
 
+            for (int sentenceIdx = 0; sentenceIdx < countSpinner.getValue(); sentenceIdx++) {
+                if(randomize) {
+                    startingWord = state.getWords().get(random.nextInt(state.getWords().size())).text();
+                    startingWord = Character.toUpperCase(startingWord.charAt(0)) + startingWord.substring(1);
+                }
+                String sentence = state.generateSentence(startingWord, useTemperature, temperatureVal);
+                generatedSentences.add(sentence);
+                state.getHistory().add(new LogItem(sentence, UIFactory.now(), selectedAlgo));
+            }
+            persistAndRenderSentenceBatch(selfIngestCheck, batchContainer, cardCheckboxes, generatedSentences, selectedAlgo);
+        }
+    }
+
+    /**************************************************************************
+     * Persists a newly generated batch of sentences to the MySQL database on a
+     * background thread (and optionally ingests their words/transitions back
+     * into the corpus when self-ingest is enabled, or updates in-memory state
+     * if offline), notifies dependent views of data changes, and refreshes the
+     * sentence cards in the UI.
+     *
+     * @param selfIngestCheck    Toggle indicating whether generated sentences
+     *                           should be fed back into the training corpus.
+     * @param batchContainer     VBox container holding the rendered sentence cards.
+     * @param cardCheckboxes     List populated with selection checkboxes for each card.
+     * @param generatedSentences Batch of generated sentences to save and display.
+     * @param selectedAlgo       Name of the generation algorithm used for the batch.
+     **************************************************************************/
+    private void persistAndRenderSentenceBatch(CheckBox selfIngestCheck,
+                                               VBox batchContainer,
+                                               List<CheckBox> cardCheckboxes,
+                                               List<String> generatedSentences,
+                                               String selectedAlgo) {
         List<String> batchSnapshot = new ArrayList<>(generatedSentences);
         boolean shouldSelfIngest = selfIngestCheck.isSelected();
 
