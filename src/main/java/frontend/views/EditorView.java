@@ -4,36 +4,6 @@
 // Andrew Park AXP220253 11/16/2026 Revised: Implemented spinner UI for temperature algo driven sentence gen
 // Oudom Pach OTP220001 11/19/26 Revised: Bug fix to remove trailing space when inserting suggested word
 
-/******************************************************************************
- * Sentence Builder - Composition Editor and Generator View (EditorView)
- *
- * This module implements the primary workspace tab for the Sentence Builder
- * desktop application. It divides the screen into two interactive panels:
- * 1. Left Panel (Composition Editor): A multi-line text area supporting
- *    real-time next-word autocomplete triggered on spacebar presses (via
- *    weighted probability or temperature scaling), TAB-key acceptance of the
- *    top suggestion, live word/character counting, and automatic background
- *    corpus ingestion whenever the user completes a sentence with terminal
- *    punctuation (., !, ?).
- * 2. Right Panel (Sentence Generator): Controls to pick or randomize a
- *    starting word, choose a generation algorithm and temperature, specify a
- *    batch size, optionally self-ingest generated output back into the corpus,
- *    and selectively append generated sentence cards into the editor.
- *
- * Written by Oudom Pach (OTP220001), Ayush Kafley (axk220167),
- * Andrew Park (AXP220253), and Gabriel Goble (GGG220000) for CS 4485.0W1
- * (Senior Design Project) at The University of Texas at Dallas, starting October 20, 2026.
- *
- * Oudom Pach OTP220001 10/20/2026 Initial Creation: Composition text editor and sentence generator tab
- * Ayush Kafley axk220167 11/05/2026 Revised: Integrated DbRunner for database-driven random word selection
- * Andrew Park AXP220253 11/16/2026 Revised: Implemented spinner UI for temperature algo driven sentence gen
- * Oudom Pach OTP220001 11/19/26 Revised: Bug fix to remove trailing space when inserting suggested word
- * Gabriel Goble GGG220000 11/28/26 Revised: Utilizing an AI tool (Gemini) code was refactored into smaller
- *                                           routines for better readability and to ensure compliance with
- *                                           documentation standards. Prompt: Could you help refactor this code
- *                                           to 1. make it compliant with documentation standards and 2. breakdown
- *                                           the program into smaller routines for readability?
- ******************************************************************************/
 package frontend.views;
 
 import backend.Database.DatabaseManager;
