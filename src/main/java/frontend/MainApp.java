@@ -63,6 +63,7 @@ public class MainApp extends Application {
             isDatabaseConnected = true;
             state.loadFromDatabase(databaseManager);
         } catch (Exception ex) {
+            ex.printStackTrace(); // log database startup errors for troubleshooting (Yaseen H.)
             isDatabaseConnected = false;
             databaseManager = null;
             state.setStatus("MySQL offline — running in local demo mode (" + ex.getMessage() + ")");
