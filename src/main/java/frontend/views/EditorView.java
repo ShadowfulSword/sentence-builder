@@ -313,7 +313,7 @@ private void setupAutocomplete() {
 
                       MenuItem item = new MenuItem(
                               String.format("%d.  %-15s (%4.1f%%)", choiceIdx + 1, candidateWord, probabilityPct));
-                      // Insert without a trailing space because the user already typed a space to trigger the menu
+                      // Oudom Pach OTP220001 11/19/26 Bug fix: Removed extra trailing space after inserted suggested word
                       item.setOnAction(actionEvent -> {
                           editor.insertText(editor.getCaretPosition(), candidateWord);
                           suggestionsMenu.hide();
