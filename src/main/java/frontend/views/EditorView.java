@@ -70,6 +70,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -254,24 +255,8 @@ private void setupAutocomplete() {
         }
     });
 }
-            }
-            // Words are already loaded from MySQL, so this stays on the keystroke instead of waiting on a new connection.
-            showChoices(suggestions, topWordForTab, localCompletions(previousWord(value, bounds[0]), prefix));
-        });
 
-        // Consume TAB when the popup is visible so focus does not jump to the next UI control
-        editor.setOnKeyPressed(keyEvent -> {
-            if (keyEvent.getCode() == KeyCode.TAB && suggestionsMenu.isShowing() && topSuggestedWord != null) {
-                keyEvent.consume();
-                suggestionsMenu.hide();
-                acceptSuggestion(topSuggestedWord);
-            } else if (keyEvent.getCode() == KeyCode.ESCAPE) {
-                suggestionsMenu.hide();
-                    }
-                });
-            }
-
-              /**************************************************************************
+    /**************************************************************************
                * Extracts and sanitizes the word immediately preceding the editor caret
                * so punctuation or casing differences do not miss database transitions.
                *
@@ -786,29 +771,27 @@ private void setupAutocomplete() {
 
     /**
      * Fills the suggestion menu with prefix completions for the word currently being typed.
-     * @param suggestions The menu shown under the editor
-     * @param topWordForTab Holds the first choice so Tab can insert it
      * @param choices The matching words, most likely first
      * @DateWritten 11/28/26
      * @author Alex Chan
      */
-    private void showChoices(ContextMenu suggestions, String[] topWordForTab, List<String> choices) {
+    private void showChoices(List<String> choices) {
         if (choices == null || choices.isEmpty()) {
-            suggestions.hide();
+            suggestionsMenu.hide();
             return;
         }
-        suggestions.getItems().clear();
-        topWordForTab[0] = choices.get(0);
+        suggestionsMenu.getItems().clear();
+        topSuggestedWord = choices.get(0);
         for (int i = 0; i < choices.size(); i++) {
             String choice = choices.get(i);
             MenuItem item = new MenuItem((i + 1) + ".  " + choice);
             item.setOnAction(e -> {
                 acceptSuggestion(choice);
-                suggestions.hide();
+                suggestionsMenu.hide();
             });
-            suggestions.getItems().add(item);
+            suggestionsMenu.getItems().add(item);
         }
-        presentSuggestions(suggestions);
+        presentSuggestions(suggestionsMenu);
     }
 
     /**
