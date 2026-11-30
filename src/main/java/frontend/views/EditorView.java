@@ -1,4 +1,9 @@
 
+// Oudom Pach OTP220001 10/20/2026 Initial Creation: Composition text editor and sentence generator tab
+// Ayush Kafley axk220167 11/05/2026 Revised: Integrated DbRunner for database-driven random word selection
+// Andrew Park AXP220253 11/16/2026 Revised: Implemented spinner UI for temperature algo driven sentence gen
+// Oudom Pach OTP220001 11/19/26 Revised: Bug fix to remove trailing space when inserting suggested word
+
 /******************************************************************************
  * Sentence Builder - Composition Editor and Generator View (EditorView)
  *
@@ -162,6 +167,8 @@ private VBox buildCompositionPanel() {
     return leftPanel;
 }
 
+// Oudom Pach OTP220001 11/3/2026 Revised: Added dynamic predictive suggestions and TAB auto-complete
+// Holds the top suggested word so typing TAB automatically chooses it
 /**************************************************************************
  * Attaches key and text listeners. A space opens the next-word percentage
  * menu. Any other edit opens prefix completions for the word being typed.
@@ -222,6 +229,7 @@ private void setupAutocomplete() {
             int wordEnd = newEnd;
             while (wordEnd > start && Character.isWhitespace(newText.charAt(wordEnd - 1)))
                 wordEnd--;
+            //Ayush kafley axk220167 11/12/2026 updated so the lastword uses TextSanitizer's sanitize
             String lastWord = TextSanitizer.sanitize(wordEndingAt(newText, wordEnd));
             if (lastWord.isEmpty()) {
                 suggestionsMenu.hide();
@@ -245,6 +253,8 @@ private void setupAutocomplete() {
         showChoices(localCompletions(previousWord(newText, bounds[0]), prefix));
     });
 
+    // Oudom Pach OTP220001 11/19/26 Bug fix: Removed extra trailing space on TAB auto-complete
+    // Listens for TAB when suggestions are open to accept the top word; ESC dismisses
     editor.setOnKeyPressed(keyEvent -> {
         if (keyEvent.getCode() == KeyCode.TAB && suggestionsMenu.isShowing() && topSuggestedWord != null) {
             keyEvent.consume();
@@ -314,6 +324,8 @@ private void setupAutocomplete() {
                   suggestionsMenu.show(editor, Side.BOTTOM, 20, -120);
               }
 
+            //written by Ayush Kafley (axk220167)
+            //ingest a full sentence once the user finishes it with (./!/?)
             /**************************************************************************
              * Monitors user typing in the editor and automatically ingests completed
              * sentences into the corpus when terminal punctuation (., !, ?) is typed.
@@ -414,6 +426,8 @@ private void setupAutocomplete() {
         List<CheckBox> cardCheckboxes = new ArrayList<>();
         List<String> generatedSentences = new ArrayList<>();
 
+        //Oudom Pach OTP220001 11/12/2026 Added:
+        // If the database is connected and has words, generate an initial batch using real Markov probabilities
         // Pre-populate an initial batch if corpus words are already loaded in memory
         if (!state.getWords().isEmpty()) {
             for (int seedIdx = 0; seedIdx < 5; seedIdx++) {
@@ -443,6 +457,7 @@ private void setupAutocomplete() {
                 UIFactory.label("GENERATED BATCH", "eyebrow"), batchScrollPane, batchActionsRow);
     }
 
+    //Oudom Pach OTP220001 11/12/2026 Revised: Starting word placement and label
     /**************************************************************************
      * Selects the most frequent sentence-starting word from memory, capitalized
      * for display, defaulting to "It" when no corpus is loaded.
@@ -459,6 +474,7 @@ private void setupAutocomplete() {
                 : Character.toUpperCase(topStarter.charAt(0)) + topStarter.substring(1);
     }
 
+    // Oudom Pach OTP220001 11/08/26 Revised: Combined DbRunner database random word lookup with in-memory fallback for offline resilience
     /**************************************************************************
      * Builds the starting word input row with a Random Word button that queries
      * the database when online or falls back to in-memory corpus words offline and
@@ -541,6 +557,7 @@ private void setupAutocomplete() {
         return tempSpinner;
     }
 
+    //Oudom Pach OTP220001 11/12/2026 Revised batch count field to type in it.
     /**************************************************************************
      * Creates and configures the integer spinner controlling how many
      * sentences are generated per batch (1 to 25).
@@ -590,6 +607,8 @@ private void setupAutocomplete() {
         return controlsRow;
     }
 
+    // Oudom Pach OTP220001 11/3/2026 Revised: Connected sentence generation to Markov algorithm and self-ingestion
+    // Logic for generating sentences using the active algorithm
     /**************************************************************************
      * Generates a new batch of sentences using the selected algorithm, logs
      * them to session history, persists them to the database (and optionally
@@ -744,6 +763,8 @@ private void setupAutocomplete() {
         }
     }
 
+    //Oudom Pach OTP220001 11/12/2026: Hbox to set alignment
+    //Oudom Pach OTP220001 11/12/2026 fix alignment of button to make it spaced
     /**************************************************************************
      * Builds the footer action bar allowing the user to append either checked
      * sentences or the entire generated batch into the composition editor.
@@ -964,6 +985,8 @@ private void setupAutocomplete() {
         state.setStatus("Added to composition");
     }
 
+    //helper method to hand the generated sentances to the runner then update memory on successful saves
+    // Ayush Kafley axk220116 11/18/2026: updated self ingestion and saving to DB
     /**************************************************************************
      * Ingests a list of sentences into the MySQL database on a background
      * thread when connected, or updates the in-memory corpus offline.
@@ -990,6 +1013,7 @@ private void setupAutocomplete() {
         }
     }
 
+    //helper method to check if the period belongs to a abbrivation
     /**************************************************************************
      * Checks whether a period at the specified index terminates a known
      * abbreviation (e.g., "Mr.", "Dr.") rather than ending a full sentence.
