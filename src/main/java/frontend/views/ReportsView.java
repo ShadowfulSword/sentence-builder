@@ -1,10 +1,35 @@
-// Oudom Pach OTP220001 10/20/2026
-// Ayush Kafly axk220167 11/05/2026
+/******************************************************************************
+ * Sentence Builder - Corpus Health and Duplicate Audit View (ReportsView)
+ *
+ * This module implements the reporting and analytics tab for the Sentence
+ * Builder desktop application. It displays three primary sections:
+ * 1. Top KPI Summary Row: Four metric cards showing total unique vocabulary,
+ *    total bi-gram pairs, most frequent sentence-starting word, and the
+ *    overall duplicate generation rate.
+ * 2. Generated Sentence History Panel: A searchable, filterable table logging
+ *    all generated sentences, timestamps, and algorithms, highlighting
+ *    repeated outputs with custom CSS status badges.
+ * 3. Imported Corpus Files Panel: A table listing all ingested Project
+ *    Gutenberg text files, their word counts, and import timestamps, paired
+ *    with a manual database refresh trigger.
+ *
+ * Written by Oudom Pach (OTP220001) and Ayush Kafley (axk220167) for
+ * CS 4485.0W1 (Senior Design Project) at The University of Texas at Dallas,
+ * starting October 20, 2026.
+ * Oudom Pach OTP220001 10/20/2026
+ * Ayush Kafly axk220167 11/05/2026
+ * Gabriel Goble GGG220000 11/20/2026 Revised: Updated UI to have the two report tables side by side instead
+ *                                             of stacked vertically to fix tables being too thin.
+ * Gabriel Goble GGG220000 11/28/2026 Revised: Utilizing an AI tool (Gemini) code was refactored into smaller
+ *                                             routines for better readability and to ensure compliance with
+ *                                             documentation standards. Prompt: Could you help refactor this code
+ *                                             to 1. make it compliant with documentation standards and 2. breakdown
+ *                                             the program into smaller routines for readability?
+ ******************************************************************************/
 package frontend.views;
 
 import backend.Database.DatabaseManager;
 import frontend.DbRunner;
-import frontend.MainApp;
 import frontend.UIFactory;
 import frontend.state.AppState;
 import frontend.state.AppState.CorpusItem;
@@ -15,101 +40,166 @@ import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
 import javafx.scene.Node;
-import javafx.scene.control.*;
-import javafx.scene.layout.*;
+import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.SplitPane;
+import javafx.scene.control.TableCell;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextField;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
 
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 
-/*
-    Tab 3:
-        Displays high-level corpus health metrics (KPI cards), tracks generated sentence history
-        with automatic duplicate detection, and logs all imported Project Gutenberg text files.
- */
 public class ReportsView {
-    // Holds the shared application state containing words, transitions, history, and imported files
     private final AppState state;
+    private final DbRunner dbRunner; // Executes DB queries off the JavaFX UI thread to prevent freezes
 
-    //runner object to call all DB transactions on a background thread to not freeze the app
-    private final DbRunner dbRunner;
-    //imported files at thte bottom table
-    private final ObservableList<CorpusItem> files = FXCollections.observableArrayList();
-    //generated sentence history in the generated sentences table
-    private final ObservableList<LogItem> history = FXCollections.observableArrayList();
-    private final Map<String, Long> counts = new HashMap<>(); //freq counter to avoid recounts
-    //formatter for imported time stamp
+    private final ObservableList<CorpusItem> importedFiles = FXCollections.observableArrayList();
+    private final ObservableList<LogItem> sentenceHistory = FXCollections.observableArrayList();
+    // Cache per-sentence counts in a map so TableView cell rendering performs O(1) duplicate lookups
+    private final Map<String, Long> sentenceCounts = new HashMap<>();
+
+    private final Label vocabularyLabel = UIFactory.label("", "metric");
+    private final Label bigramsLabel = UIFactory.label("", "metric");
+    private final Label topStarterLabel = UIFactory.label("", "metric");
+    private final Label duplicateRateLabel = UIFactory.label("", "metric");
+
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a");
 
-    // Constructor receives the shared AppState so this tab stays synced with the rest of the UI
+    /**************************************************************************
+     * Constructs the ReportsView with shared application state and initializes
+     * the asynchronous database runner.
+     *
+     * @param state Shared application state holding corpus metrics and logs.
+     **************************************************************************/
     public ReportsView(AppState state) {
         this.state = state;
         this.dbRunner = new DbRunner(state);
     }
 
-    private long occurences(String sentence){return counts.getOrDefault(sentence, 0L);}
-
-    // Builds and returns the complete JavaFX layout for the Reports & Duplicate Audit tab
+    /**************************************************************************
+     * Builds and returns the complete ReportsView page layout containing the
+     * top KPI cards and the split history/corpus tables below.
+     *
+     * @return Root JavaFX Node for the Reports tab.
+     **************************************************************************/
     public Node build() {
-        // Large metric value labels for the 4 KPI summary cards at the top of the page
-        Label vocabulary = UIFactory.label("", "metric");
-        Label bigrams = UIFactory.label("", "metric");
-        Label frequent = UIFactory.label("", "metric");
-        Label duplicateRate = UIFactory.label("", "metric");
+        updateDuplicateRateMetric();
 
-        // Calculate and update the duplicate rate
-        Runnable updateMetrics = () -> {
-           long unique = history.stream().map(LogItem::sentence).distinct().count();
-           int hist = history.size();
-           duplicateRate.setText(String.format("%.1f%%", hist == 0 ? 0 : 100.00 * (hist - unique) / hist));
+        HBox kpiRow = buildKpiRow();
+        VBox historyPanel = buildHistoryPanel();
+        VBox importRecordPanel = buildImportedFilesPanel();
+
+        // Allocate 65% width to the wider sentence log table and 35% to the file log
+        SplitPane tablesSplit = new SplitPane(historyPanel, importRecordPanel);
+        tablesSplit.setDividerPositions(0.65f);
+
+        VBox contentContainer = new VBox(18, kpiRow, tablesSplit);
+        VBox.setVgrow(tablesSplit, Priority.ALWAYS);
+
+        registerStateListeners();
+        loadReportData();
+
+        return UIFactory.page(
+                "The bigger picture.",
+                "Corpus health, generation history, and patterns in your words.",
+                contentContainer);
+    }
+
+    /**************************************************************************
+     * Builds the horizontal row of four equal-width KPI summary cards at the
+     * top of the dashboard.
+     *
+     * @return Configured HBox containing the four KPI panels.
+     **************************************************************************/
+    private HBox buildKpiRow() {
+        HBox kpiRow = new HBox(15);
+        String[] kpiTitles = {
+                "Total Unique Vocabulary",
+                "Total Bi-Gram Pairs",
+                "Most Frequent Starting Word",
+                "Overall Duplicate Rate"
         };
-        updateMetrics.run(); // Calculate initial KPI values on startup
+        Label[] kpiValues = {vocabularyLabel, bigramsLabel, topStarterLabel, duplicateRateLabel};
 
-        // Re calculate the dupe rate when generated sentances get added
-        state.getHistory().addListener((ListChangeListener<LogItem>) c -> updateMetrics.run());
-
-        // Create a horizontal row holding the 4 KPI summary panels side-by-side
-        HBox kpis = new HBox(15);
-        String[] titles = {"Total Unique Vocabulary", "Total Bi-Gram Pairs", "Most Frequent Starting Word", "Overall Duplicate Rate"};
-        Label[] values = {vocabulary, bigrams, frequent, duplicateRate};
-        for (int i = 0; i < 4; i++) {
-            VBox p = UIFactory.panel(titles[i], values[i]);
-            HBox.setHgrow(p, Priority.ALWAYS); // Let each card expand equally across the row
-            p.setMaxWidth(Double.MAX_VALUE);
-            kpis.getChildren().add(p);
+        for (int kpiIdx = 0; kpiIdx < kpiTitles.length; kpiIdx++) {
+            VBox cardPanel = UIFactory.panel(kpiTitles[kpiIdx], kpiValues[kpiIdx]);
+            HBox.setHgrow(cardPanel, Priority.ALWAYS);
+            cardPanel.setMaxWidth(Double.MAX_VALUE);
+            kpiRow.getChildren().add(cardPanel);
         }
+        return kpiRow;
+    }
 
-        // Search bar to filter the generated sentence history by keyword
-        TextField search = new TextField();
-        search.setPromptText("Search generated sentences...");
-        HBox.setHgrow(search, Priority.ALWAYS);
+    /**************************************************************************
+     * Builds the left-hand Generated Sentence History panel with a live keyword
+     * search field, duplicate-only filter checkbox, and styled audit table.
+     *
+     * @return Configured VBox panel for generated sentence logs.
+     **************************************************************************/
+    private VBox buildHistoryPanel() {
+        TextField searchField = new TextField();
+        searchField.setPromptText("Search generated sentences...");
+        HBox.setHgrow(searchField, Priority.ALWAYS);
 
-        // Checkbox to toggle showing only sentences that were generated more than once
-        CheckBox onlyDuplicates = new CheckBox("Filter: Show Duplicates Only");
-        // Wrap the history list in a FilteredList so we can search/filter without deleting log entries
-        FilteredList<LogItem> filtered = new FilteredList<>(history);
-        // Define the filter condition: sentence must match search text AND (if checked) appear > 1 time
-        Runnable filter = () -> filtered.setPredicate(l ->
-                l.sentence().toLowerCase().contains(search.getText().toLowerCase()) &&
-                        (!onlyDuplicates.isSelected() || occurences(l.sentence()) > 1));
-        // Re-run the filter whenever the user types in the search bar or toggles the checkbox
-        search.textProperty().addListener((o, a, b) -> filter.run());
-        onlyDuplicates.setOnAction(e -> filter.run());
+        CheckBox duplicatesOnlyCheck = new CheckBox("Filter: Show Duplicates Only");
+        // Wrap sentenceHistory in a FilteredList to filter non-destructively without mutating logs
+        FilteredList<LogItem> filteredHistory = new FilteredList<>(sentenceHistory);
 
-        // Table displaying the history of generated sentences, timestamps, algorithms, and duplicate status
-        TableView<LogItem> log = new TableView<>(filtered);
-        UIFactory.column(log, "Generated sentence", LogItem::sentence);
-        UIFactory.column(log, "Timestamp", LogItem::time);
-        UIFactory.column(log, "Algorithm", LogItem::algorithm);
-        // Status column dynamically checks how many times each sentence appears in the history log
-        TableColumn<LogItem, String> statusColumn = UIFactory.column(log, "Status",
-                l -> occurences(l.sentence()) > 1
-                        ? "Duplicate (Generated " + occurences(l.sentence()) + "x)"
+        Runnable applyFilter = () -> filteredHistory.setPredicate(logItem ->
+                logItem.sentence().toLowerCase().contains(searchField.getText().toLowerCase())
+                        && (!duplicatesOnlyCheck.isSelected() || getOccurrenceCount(logItem.sentence()) > 1));
+
+        searchField.textProperty().addListener((obs, oldText, newText) -> applyFilter.run());
+        duplicatesOnlyCheck.setOnAction(actionEvent -> applyFilter.run());
+
+        TableView<LogItem> historyTable = configureHistoryTable(filteredHistory);
+
+        // Rebuild the frequency cache whenever history changes so status badges and KPIs stay synced
+        sentenceHistory.addListener((ListChangeListener<LogItem>) change -> {
+            sentenceCounts.clear();
+            for (LogItem item : sentenceHistory) {
+                sentenceCounts.merge(item.sentence(), 1L, Long::sum);
+            }
+            updateDuplicateRateMetric();
+            applyFilter.run();
+            historyTable.refresh();
+        });
+
+        VBox historyPanel = UIFactory.panel("Generated sentence history",
+                new HBox(15, searchField, duplicatesOnlyCheck),
+                historyTable);
+        VBox.setVgrow(historyTable, Priority.ALWAYS);
+        return historyPanel;
+    }
+
+    /**************************************************************************
+     * Configures columns and custom duplicate/unique cell styling for the
+     * generated sentence history TableView.
+     *
+     * @param filteredItems Filtered list backing the TableView rows.
+     * @return Configured TableView of LogItem entries.
+     **************************************************************************/
+    private TableView<LogItem> configureHistoryTable(FilteredList<LogItem> filteredItems) {
+        TableView<LogItem> historyTable = new TableView<>(filteredItems);
+        UIFactory.column(historyTable, "Generated sentence", LogItem::sentence);
+        UIFactory.column(historyTable, "Timestamp", LogItem::time);
+        UIFactory.column(historyTable, "Algorithm", LogItem::algorithm);
+
+        TableColumn<LogItem, String> statusColumn = UIFactory.column(historyTable, "Status",
+                logItem -> getOccurrenceCount(logItem.sentence()) > 1
+                        ? "Duplicate (Generated " + getOccurrenceCount(logItem.sentence()) + "x)"
                         : "Unique");
 
-        // Custom cell renderer that colors "Unique" green and "Duplicate" amber using CSS classes
-        statusColumn.setCellFactory(c -> new TableCell<>() {
+        // Apply green ("unique") or amber ("duplicate") CSS classes based on occurrence count
+        statusColumn.setCellFactory(column -> new TableCell<>() {
             @Override
             protected void updateItem(String value, boolean empty) {
                 super.updateItem(value, empty);
@@ -121,92 +211,117 @@ public class ReportsView {
             }
         });
 
-        // Make columns fit the table width and give the sentence column extra space
-        log.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
-        log.getColumns().get(0).setPrefWidth(200);
-        //whenever the local history changes build the table
-        history.addListener((ListChangeListener<LogItem>) c -> {
-            counts.clear();
-            for(LogItem l : history)
-                counts.merge(l.sentence(), 1L, Long::sum);
-            updateMetrics.run();
-            filter.run();
-            log.refresh();
-        });
-        log.setPrefHeight(230);
+        historyTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
+        historyTable.getColumns().get(0).setPrefWidth(200);
+        historyTable.setPrefHeight(230);
+        return historyTable;
+    }
 
-        // Wrap the search controls and sentence history table in a styled panel
-        VBox logs = UIFactory.panel("Generated sentence history", new HBox(15, search, onlyDuplicates), log);
-        VBox.setVgrow(log, Priority.ALWAYS);
-
-        // Bottom table displaying all imported .txt corpus files, word counts, and timestamps
-        TableView<CorpusItem> filesTable = new TableView<>(files);
+    /**************************************************************************
+     * Builds the right-hand Imported Corpus Files panel containing a manual
+     * database refresh button and a table of ingested text files.
+     *
+     * @return Configured VBox panel for corpus import records.
+     **************************************************************************/
+    private VBox buildImportedFilesPanel() {
+        TableView<CorpusItem> filesTable = new TableView<>(importedFiles);
         UIFactory.column(filesTable, "Imported Corpus", CorpusItem::file);
         UIFactory.column(filesTable, "Word Count", CorpusItem::count);
         UIFactory.column(filesTable, "Timestamp", CorpusItem::time);
+
         filesTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
         filesTable.setPrefHeight(140);
         filesTable.getColumns().get(1).setPrefWidth(50);
         filesTable.getColumns().get(2).setPrefWidth(100);
 
-        //load the 3 top fields and the bottom tables from DB when DB is connected, from AppState when it is not
-        Runnable loadReport = () -> {
-            if(state.isDatabaseConnected()) {
-                state.setStatus("Loading report from the DB...");
-                dbRunner.rundb(DatabaseManager::getCorpusStats, stats -> {
-                    vocabulary.setText(String.valueOf(stats.words()));
-                    bigrams.setText(String.valueOf(stats.transitions()));
-                    frequent.setText(stats.topStartWord() == null ? "N/A" : stats.topStartWord());
-                }, "Could not load the stats: ");
+        Button refreshBtn = UIFactory.button("Refresh from DB", "", this::loadReportData);
 
-                dbRunner.rundb(DatabaseManager::getImportedFiles, rows -> {
-                    files.setAll(rows.stream().map(r -> new CorpusItem(r.filename(), String.valueOf(r.wordCount()), r.importDate().format(TIME_FORMAT))).toList());
-                }, "Could not load imported files table: ");
-
-                dbRunner.rundb(DatabaseManager::getGeneratedSentences, rows -> {
-                    history.setAll(rows.stream().map(r -> new LogItem(r.sentence(), r.generatedAt().format(TIME_FORMAT), r.algorithm())).toList());
-                }, "Could not load generated sentences: ");
-            } else {
-                vocabulary.setText(String.valueOf(state.getWords().size()));
-                bigrams.setText(String.valueOf(state.getTransitions().values().stream().mapToInt(Map::size).sum()));
-                frequent.setText(state.getWords().stream()
-                        .max(Comparator.comparingInt(WordItem::starts))
-                        .map(WordItem::text).orElse("N/A"));
-                files.setAll(state.getCorpora());
-                history.setAll(state.getHistory());
-            }
-        };
-        // reload the cards and files when words change
-        state.getWords().addListener((ListChangeListener<WordItem>) c -> loadReport.run());
-        state.getCorpora().addListener((ListChangeListener<CorpusItem>) c -> loadReport.run());
-        //reload after generated scentences are stored and signal recieved from editor
-        state.dataVersionProperty().addListener((o, oldV, newV) -> loadReport.run());
-        //for offlien keep local history in sync
-        state.getHistory().addListener((ListChangeListener<LogItem>) c -> {
-            if(!state.isDatabaseConnected())
-                history.setAll(state.getHistory());
-
-        });
-        //refresh the report after updates to the DB elsewehere
-        Button refresh = UIFactory.button("Refresh from DB", "", loadReport);
-
-
-        // Stack the KPI cards, sentence history panel, and imported files panel vertically
-        VBox ImportRecord =  UIFactory.panel("Imported corpus files", refresh, filesTable);
+        VBox importRecordPanel = UIFactory.panel("Imported corpus files", refreshBtn, filesTable);
         VBox.setVgrow(filesTable, Priority.ALWAYS);
-        SplitPane tables = new SplitPane( logs, ImportRecord );
-        tables.setDividerPositions(.65f);
+        return importRecordPanel;
+    }
 
-        VBox content = new VBox(18, kpis, tables );
-        VBox.setVgrow(tables, Priority.ALWAYS);
+    /**************************************************************************
+     * Registers listeners on shared AppState collections and version flags so
+     * the report automatically refreshes after imports or sentence generation.
+     **************************************************************************/
+    private void registerStateListeners() {
+        state.getWords().addListener((ListChangeListener<WordItem>) change -> loadReportData());
+        state.getCorpora().addListener((ListChangeListener<CorpusItem>) change -> loadReportData());
+        // Trigger a reload when EditorView signals new DB writes via dataVersionProperty
+        state.dataVersionProperty().addListener((obs, oldVer, newVer) -> loadReportData());
 
-        //fill the report on build
-        loadReport.run();
+        // In offline mode, mirror in-memory session history directly since DB queries are unavailable
+        state.getHistory().addListener((ListChangeListener<LogItem>) change -> {
+            updateDuplicateRateMetric();
+            if (!state.isDatabaseConnected()) {
+                sentenceHistory.setAll(state.getHistory());
+            }
+        });
+    }
 
-        // Wrap the content in the standard page header layout and return it
-        return UIFactory.page(
-                "The bigger picture.",
-                "Corpus health, generation history, and patterns in your words.",
-                content);
+    /**************************************************************************
+     * Populates KPI cards, imported corpus records, and sentence history from
+     * MySQL when connected, or computes equivalent metrics from in-memory
+     * AppState collections when running offline.
+     **************************************************************************/
+    private void loadReportData() {
+        if (state.isDatabaseConnected()) {
+            state.setStatus("Loading report from the DB...");
+            dbRunner.rundb(DatabaseManager::getCorpusStats, stats -> {
+                vocabularyLabel.setText(String.valueOf(stats.words()));
+                bigramsLabel.setText(String.valueOf(stats.transitions()));
+                topStarterLabel.setText(stats.topStartWord() == null ? "N/A" : stats.topStartWord());
+            }, "Could not load the stats: ");
+
+            dbRunner.rundb(DatabaseManager::getImportedFiles, rows ->
+                            importedFiles.setAll(rows.stream()
+                                    .map(row -> new CorpusItem(
+                                            row.filename(),
+                                            String.valueOf(row.wordCount()),
+                                            row.importDate().format(TIME_FORMAT)))
+                                    .toList()),
+                    "Could not load imported files table: ");
+
+            dbRunner.rundb(DatabaseManager::getGeneratedSentences, rows ->
+                            sentenceHistory.setAll(rows.stream()
+                                    .map(row -> new LogItem(
+                                            row.sentence(),
+                                            row.generatedAt().format(TIME_FORMAT),
+                                            row.algorithm()))
+                                    .toList()),
+                    "Could not load generated sentences: ");
+        } else {
+            vocabularyLabel.setText(String.valueOf(state.getWords().size()));
+            bigramsLabel.setText(String.valueOf(
+                    state.getTransitions().values().stream().mapToInt(Map::size).sum()));
+            topStarterLabel.setText(state.getWords().stream()
+                    .max(Comparator.comparingInt(WordItem::starts))
+                    .map(WordItem::text)
+                    .orElse("N/A"));
+            importedFiles.setAll(state.getCorpora());
+            sentenceHistory.setAll(state.getHistory());
+        }
+    }
+
+    /**************************************************************************
+     * Recomputes the percentage of non-unique entries in sentenceHistory and
+     * updates the Overall Duplicate Rate KPI label.
+     **************************************************************************/
+    private void updateDuplicateRateMetric() {
+        long uniqueCount = sentenceHistory.stream().map(LogItem::sentence).distinct().count();
+        int totalCount = sentenceHistory.size();
+        double ratePct = (totalCount == 0) ? 0.0 : 100.0 * (totalCount - uniqueCount) / totalCount;
+        duplicateRateLabel.setText(String.format("%.1f%%", ratePct));
+    }
+
+    /**************************************************************************
+     * Returns how many times a given sentence appears in the loaded history.
+     *
+     * @param sentence Sentence text to look up.
+     * @return Occurrence count, or 0 if not present.
+     **************************************************************************/
+    private long getOccurrenceCount(String sentence) {
+        return sentenceCounts.getOrDefault(sentence, 0L);
     }
 }
