@@ -31,6 +31,7 @@
  ******************************************************************************/
 package frontend.views;
 
+import backend.AutocompleteEngine;
 import backend.Database.DatabaseManager;
 import backend.Database.TransitionData;
 import backend.Ingestion.CorpusRepository;
@@ -40,7 +41,10 @@ import frontend.DbRunner;
 import frontend.UIFactory;
 import frontend.state.AppState;
 import frontend.state.AppState.LogItem;
+import javafx.application.Platform;
 import javafx.collections.FXCollections;
+import javafx.geometry.Bounds;
+import javafx.geometry.Point2D;
 import javafx.geometry.Pos;
 import javafx.geometry.Side;
 import javafx.scene.Node;
@@ -56,11 +60,16 @@ import javafx.scene.control.SplitPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextFormatter;
+import javafx.scene.control.skin.TextAreaSkin;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.text.Text;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -73,6 +82,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public class EditorView {
     private final AppState state;
     private final TextArea editor = new TextArea();
+    private final StackPane editorLayer = new StackPane();
+    private final Text ghostText = new Text();
     private final Random random = new Random();
     private final DbRunner dbRunner; // Runs DB queries off the JavaFX UI thread to prevent freezes
 
@@ -81,6 +92,8 @@ public class EditorView {
             FXCollections.observableArrayList("Weighted Probabilistic", "Temperature"));
     private final ContextMenu suggestionsMenu = new ContextMenu();
     private String topSuggestedWord = null; // Stores rank-1 prediction for instant TAB completion
+    private String ghostWord = null;
+    private int ghostRequest = 0;
     private int ingestedUpToIndex = 0;      // Tracks character offset already ingested into corpus
 
     /**************************************************************************
@@ -131,6 +144,12 @@ public class EditorView {
         editor.getStyleClass().add("composition");
         editor.setPrefHeight(340);
         editor.setPromptText("Type your composition here, or generate and add sentences from the right panel...");
+        editor.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        ghostText.setMouseTransparent(true);
+        ghostText.setManaged(false);
+        ghostText.setFill(Color.rgb(176, 186, 204, 0.9));
+        editorLayer.getChildren().addAll(editor, ghostText);
+        editor.scrollTopProperty().addListener((obs, oldScroll, newScroll) -> positionGhost());
 
         setupAutocomplete();
         setupLiveSentenceIngestion();
@@ -146,12 +165,12 @@ public class EditorView {
                 "helper-text");
 
         VBox leftPanel = UIFactory.panel("Composition",
-                editor,
+                editorLayer,
                 UIFactory.label("Click/Tab to choose a suggested word, or keep typing to ignore.", "helper-text"),
                 suggestionHint,
                 counterLabel,
                 UIFactory.button("Clear text", "", editor::clear));
-        VBox.setVgrow(editor, Priority.ALWAYS);
+        VBox.setVgrow(editorLayer, Priority.ALWAYS);
         return leftPanel;
     }
 
@@ -164,6 +183,8 @@ public class EditorView {
         editor.textProperty().addListener((obs, oldText, newText) -> {
             suggestionsMenu.hide();
             topSuggestedWord = null;
+            clearGhost();
+            int request = ++ghostRequest;
 
             // Only query predictions when the user actively types a trailing space
             if (newText != null && newText.endsWith(" ") && editor.isFocused()) {
@@ -173,6 +194,8 @@ public class EditorView {
                     ArrayList<TransitionData> transitions = state.getTransitions(useTemperature, lastWord);
                     populateSuggestionsMenu(transitions);
                 }
+            } else if (newText != null && editor.isFocused() && state.isDatabaseConnected()) {
+                offerGhost(newText, endOfEdit(oldText, newText), request);
             }
         });
 
@@ -185,6 +208,14 @@ public class EditorView {
             } else if (keyEvent.getCode() == KeyCode.ESCAPE) {
                 suggestionsMenu.hide();
             }
+        });
+        editor.addEventFilter(KeyEvent.KEY_PRESSED, keyEvent -> {
+            if (keyEvent.getCode() == KeyCode.ESCAPE && ghostWord != null)
+                clearGhost();
+            if (keyEvent.getCode() != KeyCode.TAB || ghostWord == null || suggestionsMenu.isShowing())
+                return;
+            keyEvent.consume();
+            followGhost();
         });
     }
 
@@ -754,5 +785,96 @@ public class EditorView {
         }
         String candidateWord = text.substring(wordStart, periodIndex).toLowerCase(Locale.ROOT);
         return GutenbergIngestor.ABBREVIATIONS.contains(candidateWord);
+    }
+
+    private void offerGhost(String text, int caret, int request) {
+        if (caret <= 0 || caret > text.length() || !Character.isLetterOrDigit(text.charAt(caret - 1)))
+            return;
+        if (caret < text.length() && Character.isLetterOrDigit(text.charAt(caret)))
+            return;
+
+        int start = caret;
+        while (start > 0 && Character.isLetterOrDigit(text.charAt(start - 1)))
+            start--;
+        String prefix = text.substring(start, caret);
+        int previousEnd = start;
+        while (previousEnd > 0 && Character.isWhitespace(text.charAt(previousEnd - 1)))
+            previousEnd--;
+        int previousStart = previousEnd;
+        while (previousStart > 0 && Character.isLetterOrDigit(text.charAt(previousStart - 1)))
+            previousStart--;
+        String previousWord = TextSanitizer.sanitize(text.substring(previousStart, previousEnd));
+
+        dbRunner.rundb(
+                db -> new AutocompleteEngine(db).getSuggestions(previousWord, prefix, 1),
+                suggestions -> {
+                    if (request != ghostRequest || suggestions == null || suggestions.isEmpty())
+                        return;
+                    String word = suggestions.get(0).getWord();
+                    String typed = prefix.toLowerCase(Locale.ROOT);
+                    if (word == null || !word.startsWith(typed) || word.length() <= typed.length())
+                        return;
+                    ghostWord = word;
+                    ghostText.setText(word.substring(typed.length()));
+                    ghostText.setVisible(true);
+                    Platform.runLater(this::positionGhost);
+                },
+                "Autocomplete failed: ");
+    }
+
+    private void followGhost() {
+        if (ghostWord == null)
+            return;
+        String text = editor.getText() == null ? "" : editor.getText();
+        int caret = Math.min(editor.getCaretPosition(), text.length());
+        int start = caret;
+        while (start > 0 && Character.isLetterOrDigit(text.charAt(start - 1)))
+            start--;
+        String typed = text.substring(start, caret).toLowerCase(Locale.ROOT);
+        if (!ghostWord.startsWith(typed) || ghostWord.length() <= typed.length())
+            return;
+        String suffix = ghostWord.substring(typed.length());
+        clearGhost();
+        editor.insertText(caret, suffix);
+    }
+
+    private void positionGhost() {
+        if (ghostWord == null || ghostText.getText() == null || ghostText.getText().isEmpty())
+            return;
+        if (!(editor.getSkin() instanceof TextAreaSkin skin))
+            return;
+        Bounds caret = skin.getCaretBounds();
+        if (caret == null)
+            return;
+        Point2D origin = editor.localToParent(caret.getMaxX(), caret.getMinY());
+        if (origin == null)
+            return;
+        ghostText.setFont(editor.getFont());
+        ghostText.setX(origin.getX());
+        ghostText.setY(origin.getY() + ghostText.getBaselineOffset() + 3);
+        ghostText.setVisible(true);
+    }
+
+    private static int endOfEdit(String oldText, String newText) {
+        if (oldText == null)
+            return newText.length();
+        int start = 0;
+        int oldEnd = oldText.length();
+        int newEnd = newText.length();
+        int shared = Math.min(oldEnd, newEnd);
+        while (start < shared && oldText.charAt(start) == newText.charAt(start))
+            start++;
+        while (oldEnd > start && newEnd > start
+                && oldText.charAt(oldEnd - 1) == newText.charAt(newEnd - 1)) {
+            oldEnd--;
+            newEnd--;
+        }
+        return newEnd;
+    }
+
+    private void clearGhost() {
+        ghostWord = null;
+        ghostText.setText("");
+        ghostText.setVisible(false);
     }
 }
