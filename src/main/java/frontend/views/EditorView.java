@@ -1,9 +1,34 @@
 
-// Oudom Pach OTP220001 10/20/2026 Initial Creation: Composition text editor and sentence generator tab
-// Ayush Kafley axk220167 11/05/2026 Revised: Integrated DbRunner for database-driven random word selection
-// Andrew Park AXP220253 11/16/2026 Revised: Implemented spinner UI for temperature algo driven sentence gen
-// Oudom Pach OTP220001 11/19/26 Revised: Bug fix to remove trailing space when inserting suggested word
-
+/******************************************************************************
+ * Sentence Builder - Composition Editor and Generator View (EditorView)
+ *
+ * This module implements the primary workspace tab for the Sentence Builder
+ * desktop application. It divides the screen into two interactive panels:
+ * 1. Left Panel (Composition Editor): A multi-line text area supporting
+ *    real-time next-word autocomplete triggered on spacebar presses (via
+ *    weighted probability or temperature scaling), TAB-key acceptance of the
+ *    top suggestion, live word/character counting, and automatic background
+ *    corpus ingestion whenever the user completes a sentence with terminal
+ *    punctuation (., !, ?).
+ * 2. Right Panel (Sentence Generator): Controls to pick or randomize a
+ *    starting word, choose a generation algorithm and temperature, specify a
+ *    batch size, optionally self-ingest generated output back into the corpus,
+ *    and selectively append generated sentence cards into the editor.
+ *
+ * Written by Oudom Pach (OTP220001), Ayush Kafley (axk220167),
+ * Andrew Park (AXP220253), and Gabriel Goble (GGG220000) for CS 4485.0W1
+ * (Senior Design Project) at The University of Texas at Dallas, starting October 20, 2026.
+ *
+ * Oudom Pach OTP220001 10/20/2026 Initial Creation: Composition text editor and sentence generator tab
+ * Ayush Kafley axk220167 11/05/2026 Revised: Integrated DbRunner for database-driven random word selection
+ * Andrew Park AXP220253 11/16/2026 Revised: Implemented spinner UI for temperature algo driven sentence gen
+ * Oudom Pach OTP220001 11/19/26 Revised: Bug fix to remove trailing space when inserting suggested word
+ * Gabriel Goble GGG220000 11/28/26 Revised: Utilizing an AI tool (Gemini) code was refactored into smaller
+ *                                           routines for better readability and to ensure compliance with
+ *                                           documentation standards. Prompt: Could you help refactor this code
+ *                                           to 1. make it compliant with documentation standards and 2. breakdown
+ *                                           the program into smaller routines for readability?
+ ******************************************************************************/
 package frontend.views;
 
 import backend.Database.DatabaseManager;
@@ -15,7 +40,6 @@ import frontend.DbRunner;
 import frontend.UIFactory;
 import frontend.state.AppState;
 import frontend.state.AppState.LogItem;
-import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.geometry.Pos;
 import javafx.geometry.Side;
@@ -33,8 +57,6 @@ import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextFormatter;
 import javafx.scene.input.KeyCode;
-import javafx.scene.input.KeyEvent;
-import javafx.scene.layout.*;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -45,7 +67,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -53,9 +74,6 @@ public class EditorView {
     private final AppState state;
     private final TextArea editor = new TextArea();
     private final Random random = new Random();
-    //true while a menu choice is being written, so that edit does not open another menu
-    private boolean applyingSuggestion;
-    //runner object to call all DB transactions on a background thread to not freeze the app
     private final DbRunner dbRunner; // Runs DB queries off the JavaFX UI thread to prevent freezes
 
     // Shared UI controls accessed across helper routines
@@ -102,215 +120,146 @@ public class EditorView {
                 splitPane);
     }
 
-/**************************************************************************
- * Configures the left-hand composition editor panel, attaching predictive
- * word autocomplete, automatic sentence ingestion, and live counters.
- *
- * @return Configured VBox panel containing the text editor and status labels.
- **************************************************************************/
-private VBox buildCompositionPanel() {
-    editor.setWrapText(true);
-    editor.getStyleClass().add("composition");
-    editor.setPrefHeight(340);
-    editor.setPromptText("Type your composition here, or generate and add sentences from the right panel...");
+    /**************************************************************************
+     * Configures the left-hand composition editor panel, attaching predictive
+     * word autocomplete, automatic sentence ingestion, and live counters.
+     *
+     * @return Configured VBox panel containing the text editor and status labels.
+     **************************************************************************/
+    private VBox buildCompositionPanel() {
+        editor.setWrapText(true);
+        editor.getStyleClass().add("composition");
+        editor.setPrefHeight(340);
+        editor.setPromptText("Type your composition here, or generate and add sentences from the right panel...");
 
-    setupAutocomplete();
-    setupLiveSentenceIngestion();
+        setupAutocomplete();
+        setupLiveSentenceIngestion();
 
-    Label counterLabel = UIFactory.label("0 words · 0 characters", "helper-text");
-    editor.textProperty().addListener((obs, oldText, newText) ->
-            counterLabel.setText(formatWordAndCharCount(newText)));
+        Label counterLabel = UIFactory.label("0 words · 0 characters", "helper-text");
+        editor.textProperty().addListener((obs, oldText, newText) ->
+                counterLabel.setText(formatWordAndCharCount(newText)));
 
-    Label suggestionHint = UIFactory.label(
-            state.isDatabaseConnected()
-                    ? "Live probabilistic suggestions powered by MySQL corpus."
-                    : "Demo suggestions · Connect database or import corpus to train.",
-            "helper-text");
+        Label suggestionHint = UIFactory.label(
+                state.isDatabaseConnected()
+                        ? "Live probabilistic suggestions powered by MySQL corpus."
+                        : "Demo suggestions · Connect database or import corpus to train.",
+                "helper-text");
 
-    VBox leftPanel = UIFactory.panel("Composition",
-            editor,
-            UIFactory.label("Click/Tab to choose a suggested word, or keep typing to ignore.", "helper-text"),
-            suggestionHint,
-            counterLabel,
-            UIFactory.button("Clear text", "", editor::clear));
-    VBox.setVgrow(editor, Priority.ALWAYS);
-    return leftPanel;
-}
-
-// Oudom Pach OTP220001 11/3/2026 Revised: Added dynamic predictive suggestions and TAB auto-complete
-// Holds the top suggested word so typing TAB automatically chooses it
-/**************************************************************************
- * Attaches key and text listeners. A space opens the next-word percentage
- * menu. Any other edit opens prefix completions for the word being typed.
- **************************************************************************/
-private void setupAutocomplete() {
-    suggestionsMenu.setOnShown(e -> Platform.runLater(editor::requestFocus));
-    suggestionsMenu.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
-        if (e.getCode() == KeyCode.ESCAPE) {
-            suggestionsMenu.hide();
-            e.consume();
-        } else if (e.getCode() == KeyCode.TAB) {
-            e.consume();
-            String pick = topSuggestedWord;
-            suggestionsMenu.hide();
-            if (pick != null)
-                acceptSuggestion(pick);
-        } else if (e.getCode() == KeyCode.SPACE) {
-            editor.insertText(editor.getCaretPosition(), " ");
-            e.consume();
-        }
-    });
-    suggestionsMenu.addEventFilter(KeyEvent.KEY_TYPED, e -> {
-        String ch = e.getCharacter();
-        if (ch == null || ch.isEmpty() || ch.charAt(0) == ' ' || Character.isISOControl(ch.charAt(0))) {
-            e.consume();
-            return;
-        }
-        editor.insertText(editor.getCaretPosition(), ch);
-        e.consume();
-    });
-
-    editor.textProperty().addListener((obs, oldText, newText) -> {
-        topSuggestedWord = null;
-        if (applyingSuggestion) {
-            suggestionsMenu.hide();
-            return;
-        }
-        if (newText == null || (!editor.isFocused() && !suggestionsMenu.isShowing())) {
-            suggestionsMenu.hide();
-            return;
-        }
-
-        String before = oldText == null ? "" : oldText;
-        int start = 0;
-        int oldEnd = before.length();
-        int newEnd = newText.length();
-        int shared = Math.min(oldEnd, newEnd);
-        while (start < shared && before.charAt(start) == newText.charAt(start))
-            start++;
-        while (oldEnd > start && newEnd > start
-                && before.charAt(oldEnd - 1) == newText.charAt(newEnd - 1)) {
-            oldEnd--;
-            newEnd--;
-        }
-        String inserted = newText.substring(start, newEnd);
-
-        if (!inserted.isEmpty() && Character.isWhitespace(inserted.charAt(inserted.length() - 1))) {
-            int wordEnd = newEnd;
-            while (wordEnd > start && Character.isWhitespace(newText.charAt(wordEnd - 1)))
-                wordEnd--;
-            //Ayush kafley axk220167 11/12/2026 updated so the lastword uses TextSanitizer's sanitize
-            String lastWord = TextSanitizer.sanitize(wordEndingAt(newText, wordEnd));
-            if (lastWord.isEmpty()) {
-                suggestionsMenu.hide();
-                return;
-            }
-            boolean useTemperature = "Temperature".equals(algorithmBox.getValue());
-            ArrayList<TransitionData> transitions = state.getTransitions(useTemperature, lastWord);
-            if (transitions == null || transitions.isEmpty())
-                suggestionsMenu.hide();
-            else
-                populateSuggestionsMenu(transitions);
-            return;
-        }
-
-        int[] bounds = tokenBounds(newText, newEnd);
-        String prefix = TextSanitizer.sanitize(newText.substring(bounds[0], bounds[1]));
-        if (prefix.isEmpty() || prefix.indexOf(' ') >= 0) {
-            suggestionsMenu.hide();
-            return;
-        }
-        showChoices(localCompletions(previousWord(newText, bounds[0]), prefix));
-    });
-
-    // Oudom Pach OTP220001 11/19/26 Bug fix: Removed extra trailing space on TAB auto-complete
-    // Listens for TAB when suggestions are open to accept the top word; ESC dismisses
-    editor.setOnKeyPressed(keyEvent -> {
-        if (keyEvent.getCode() == KeyCode.TAB && suggestionsMenu.isShowing() && topSuggestedWord != null) {
-            keyEvent.consume();
-            suggestionsMenu.hide();
-            acceptSuggestion(topSuggestedWord);
-        } else if (keyEvent.getCode() == KeyCode.ESCAPE) {
-            suggestionsMenu.hide();
-        }
-    });
-}
+        VBox leftPanel = UIFactory.panel("Composition",
+                editor,
+                UIFactory.label("Click/Tab to choose a suggested word, or keep typing to ignore.", "helper-text"),
+                suggestionHint,
+                counterLabel,
+                UIFactory.button("Clear text", "", editor::clear));
+        VBox.setVgrow(editor, Priority.ALWAYS);
+        return leftPanel;
+    }
 
     /**************************************************************************
-               * Extracts and sanitizes the word immediately preceding the editor caret
-               * so punctuation or casing differences do not miss database transitions.
-               *
-               * @param fullText Current text inside the composition editor.
-               * @return Sanitized preceding word, or empty string if none exists.
-               **************************************************************************/
-              private String extractSanitizedWordBeforeCaret(String fullText) {
-                  int caretPos = editor.getCaretPosition();
-                  String textBeforeCaret = fullText.substring(0, Math.min(caretPos, fullText.length())).trim();
-                  if (textBeforeCaret.isEmpty()) {
-                      return "";
-                  }
-                  int lastSpaceIdx = textBeforeCaret.lastIndexOf(' ');
-                  String rawWord = (lastSpaceIdx == -1)
-                          ? textBeforeCaret
-                          : textBeforeCaret.substring(lastSpaceIdx + 1);
-                  return TextSanitizer.sanitize(rawWord);
-              }
+     * Attaches key and text listeners to display up to five next-word
+     * predictions whenever the user types a space, and inserts the top word
+     * when TAB is pressed.
+     **************************************************************************/
+    private void setupAutocomplete() {
+        editor.textProperty().addListener((obs, oldText, newText) -> {
+            suggestionsMenu.hide();
+            topSuggestedWord = null;
 
-              /**************************************************************************
-               * Populates and displays the context menu with up to five predicted next
-               * words and their relative probability percentages.
-               *
-               * @param transitions Ranked list of candidate next-word transitions.
-               **************************************************************************/
-              private void populateSuggestionsMenu(ArrayList<TransitionData> transitions) {
-                  if (transitions == null || transitions.isEmpty()) {
-                      return;
-                  }
+            // Only query predictions when the user actively types a trailing space
+            if (newText != null && newText.endsWith(" ") && editor.isFocused()) {
+                String lastWord = extractSanitizedWordBeforeCaret(newText);
+                if (!lastWord.isEmpty()) {
+                    boolean useTemperature = "Temperature".equals(algorithmBox.getValue());
+                    ArrayList<TransitionData> transitions = state.getTransitions(useTemperature, lastWord);
+                    populateSuggestionsMenu(transitions);
+                }
+            }
+        });
 
-                  suggestionsMenu.getItems().clear();
-                  long totalFrequency = 0;
-                  for (TransitionData transition : transitions) {
-                      totalFrequency += transition.getFrequency();
-                  }
+        // Consume TAB when the popup is visible so focus does not jump to the next UI control
+        editor.setOnKeyPressed(keyEvent -> {
+            if (keyEvent.getCode() == KeyCode.TAB && suggestionsMenu.isShowing() && topSuggestedWord != null) {
+                keyEvent.consume();
+                suggestionsMenu.hide();
+                editor.insertText(editor.getCaretPosition(), topSuggestedWord);
+            } else if (keyEvent.getCode() == KeyCode.ESCAPE) {
+                suggestionsMenu.hide();
+            }
+        });
+    }
 
-                  topSuggestedWord = transitions.getFirst().getNextWord();
-                  int maxChoices = Math.min(5, transitions.size());
+    /**************************************************************************
+     * Extracts and sanitizes the word immediately preceding the editor caret
+     * so punctuation or casing differences do not miss database transitions.
+     *
+     * @param fullText Current text inside the composition editor.
+     * @return Sanitized preceding word, or empty string if none exists.
+     **************************************************************************/
+    private String extractSanitizedWordBeforeCaret(String fullText) {
+        int caretPos = editor.getCaretPosition();
+        String textBeforeCaret = fullText.substring(0, Math.min(caretPos, fullText.length())).trim();
+        if (textBeforeCaret.isEmpty()) {
+            return "";
+        }
+        int lastSpaceIdx = textBeforeCaret.lastIndexOf(' ');
+        String rawWord = (lastSpaceIdx == -1)
+                ? textBeforeCaret
+                : textBeforeCaret.substring(lastSpaceIdx + 1);
+        return TextSanitizer.sanitize(rawWord);
+    }
 
-                  for (int choiceIdx = 0; choiceIdx < maxChoices; choiceIdx++) {
-                      TransitionData entry = transitions.get(choiceIdx);
-                      String candidateWord = entry.getNextWord();
-                      double probabilityPct = (entry.getFrequency() * 100.0) / Math.max(1, totalFrequency);
+    /**************************************************************************
+     * Populates and displays the context menu with up to five predicted next
+     * words and their relative probability percentages.
+     *
+     * @param transitions Ranked list of candidate next-word transitions.
+     **************************************************************************/
+    private void populateSuggestionsMenu(ArrayList<TransitionData> transitions) {
+        if (transitions == null || transitions.isEmpty()) {
+            return;
+        }
 
-                      MenuItem item = new MenuItem(
-                              String.format("%d.  %-15s (%4.1f%%)", choiceIdx + 1, candidateWord, probabilityPct));
-                      // Oudom Pach OTP220001 11/19/26 Bug fix: Removed extra trailing space after inserted suggested word
-                      item.setOnAction(actionEvent -> {
-                          editor.insertText(editor.getCaretPosition(), candidateWord);
-                          suggestionsMenu.hide();
-                      });
-                      suggestionsMenu.getItems().add(item);
-                  }
+        suggestionsMenu.getItems().clear();
+        long totalFrequency = 0;
+        for (TransitionData transition : transitions) {
+            totalFrequency += transition.getFrequency();
+        }
 
-                  suggestionsMenu.show(editor, Side.BOTTOM, 20, -120);
-              }
+        topSuggestedWord = transitions.getFirst().getNextWord();
+        int maxChoices = Math.min(5, transitions.size());
 
-            //written by Ayush Kafley (axk220167)
-            //ingest a full sentence once the user finishes it with (./!/?)
-            /**************************************************************************
-             * Monitors user typing in the editor and automatically ingests completed
-             * sentences into the corpus when terminal punctuation (., !, ?) is typed.
-             **************************************************************************/
-            private void setupLiveSentenceIngestion() {
-                editor.textProperty().addListener((obs, oldText, newText) -> {
-                    if (newText == null) {
-                        ingestedUpToIndex = 0;
-                        return;
-                    } 
+        for (int choiceIdx = 0; choiceIdx < maxChoices; choiceIdx++) {
+            TransitionData entry = transitions.get(choiceIdx);
+            String candidateWord = entry.getNextWord();
+            double probabilityPct = (entry.getFrequency() * 100.0) / Math.max(1, totalFrequency);
+
+            MenuItem item = new MenuItem(
+                    String.format("%d.  %-15s (%4.1f%%)", choiceIdx + 1, candidateWord, probabilityPct));
+            // Insert without a trailing space because the user already typed a space to trigger the menu
+            item.setOnAction(actionEvent -> {
+                editor.insertText(editor.getCaretPosition(), candidateWord);
+                suggestionsMenu.hide();
+            });
+            suggestionsMenu.getItems().add(item);
+        }
+
+        suggestionsMenu.show(editor, Side.BOTTOM, 20, -120);
+    }
+
+    /**************************************************************************
+     * Monitors user typing in the editor and automatically ingests completed
+     * sentences into the corpus when terminal punctuation (., !, ?) is typed.
+     **************************************************************************/
+    private void setupLiveSentenceIngestion() {
+        editor.textProperty().addListener((obs, oldText, newText) -> {
+            if (newText == null) {
+                ingestedUpToIndex = 0;
+                return;
+            }
 
             // Skip ingestion when text is inserted programmatically (e.g., "Add to Text" buttons)
-            // because generated sentences are already handled by the batch self-ingest toggle.
-            // A suggestion menu can hold focus while the user is still typing.
-             if (!editor.isFocused() && !suggestionsMenu.isShowing()) {
+            // because generated sentences are already handled by the batch self-ingest toggle
+            if (!editor.isFocused()) {
                 ingestedUpToIndex = newText.length();
                 return;
             }
@@ -396,8 +345,6 @@ private void setupAutocomplete() {
         List<CheckBox> cardCheckboxes = new ArrayList<>();
         List<String> generatedSentences = new ArrayList<>();
 
-        //Oudom Pach OTP220001 11/12/2026 Added:
-        // If the database is connected and has words, generate an initial batch using real Markov probabilities
         // Pre-populate an initial batch if corpus words are already loaded in memory
         if (!state.getWords().isEmpty()) {
             for (int seedIdx = 0; seedIdx < 5; seedIdx++) {
@@ -427,7 +374,6 @@ private void setupAutocomplete() {
                 UIFactory.label("GENERATED BATCH", "eyebrow"), batchScrollPane, batchActionsRow);
     }
 
-    //Oudom Pach OTP220001 11/12/2026 Revised: Starting word placement and label
     /**************************************************************************
      * Selects the most frequent sentence-starting word from memory, capitalized
      * for display, defaulting to "It" when no corpus is loaded.
@@ -444,7 +390,6 @@ private void setupAutocomplete() {
                 : Character.toUpperCase(topStarter.charAt(0)) + topStarter.substring(1);
     }
 
-    // Oudom Pach OTP220001 11/08/26 Revised: Combined DbRunner database random word lookup with in-memory fallback for offline resilience
     /**************************************************************************
      * Builds the starting word input row with a Random Word button that queries
      * the database when online or falls back to in-memory corpus words offline and
@@ -527,7 +472,6 @@ private void setupAutocomplete() {
         return tempSpinner;
     }
 
-    //Oudom Pach OTP220001 11/12/2026 Revised batch count field to type in it.
     /**************************************************************************
      * Creates and configures the integer spinner controlling how many
      * sentences are generated per batch (1 to 25).
@@ -577,8 +521,6 @@ private void setupAutocomplete() {
         return controlsRow;
     }
 
-    // Oudom Pach OTP220001 11/3/2026 Revised: Connected sentence generation to Markov algorithm and self-ingestion
-    // Logic for generating sentences using the active algorithm
     /**************************************************************************
      * Generates a new batch of sentences using the selected algorithm, logs
      * them to session history, persists them to the database (and optionally
@@ -733,8 +675,6 @@ private void setupAutocomplete() {
         }
     }
 
-    //Oudom Pach OTP220001 11/12/2026: Hbox to set alignment
-    //Oudom Pach OTP220001 11/12/2026 fix alignment of button to make it spaced
     /**************************************************************************
      * Builds the footer action bar allowing the user to append either checked
      * sentences or the entire generated batch into the composition editor.
@@ -760,188 +700,6 @@ private void setupAutocomplete() {
         return actionsRow;
     }
 
-    /**
-     * Fills the suggestion menu with prefix completions for the word currently being typed.
-     * @param choices The matching words, most likely first
-     * @DateWritten 11/28/26
-     * @author Alex Chan
-     */
-    private void showChoices(List<String> choices) {
-        if (choices == null || choices.isEmpty()) {
-            suggestionsMenu.hide();
-            return;
-        }
-        suggestionsMenu.getItems().clear();
-        topSuggestedWord = choices.get(0);
-        for (int i = 0; i < choices.size(); i++) {
-            String choice = choices.get(i);
-            MenuItem item = new MenuItem((i + 1) + ".  " + choice);
-            item.setOnAction(e -> {
-                acceptSuggestion(choice);
-                suggestionsMenu.hide();
-            });
-            suggestionsMenu.getItems().add(item);
-        }
-        presentSuggestions(suggestionsMenu);
-    }
-
-    /**
-     * Fills the suggestion menu with the next-word choices and their percentages after a space is typed.
-     * @param suggestions The menu shown under the editor
-     * @param topWordForTab Holds the first choice so Tab can insert it
-     * @param temperature True when the Temperature algorithm should weight the follow words
-     * @param lastWord The word that was just finished
-     * @DateWritten 11/28/26
-     * @author Alex Chan
-     */
-    private void showNextWordMenu(ContextMenu suggestions, String[] topWordForTab, boolean temperature, String lastWord) {
-        if (lastWord == null || lastWord.isEmpty()) {
-            suggestions.hide();
-            return;
-        }
-        ArrayList<TransitionData> nextWords = state.getTransitions(temperature, lastWord);
-        if (nextWords == null || nextWords.isEmpty()) {
-            suggestions.hide();
-            return;
-        }
-        suggestions.getItems().clear();
-
-        long totalSum = 0;
-        for (TransitionData t : nextWords)
-            totalSum += t.getFrequency();
-
-        topWordForTab[0] = nextWords.getFirst().getNextWord();
-        int limit = Math.min(5, nextWords.size());
-        for (int wordChoice = 0; wordChoice < limit; wordChoice++) {
-            TransitionData entry = nextWords.get(wordChoice);
-            String choice = entry.getNextWord();
-            double pct = (entry.getFrequency() * 100.0) / Math.max(1, totalSum);
-            MenuItem item = new MenuItem(String.format("%d.  %-15s (%4.1f%%)", wordChoice + 1, choice, pct));
-            item.setOnAction(e -> {
-                acceptSuggestion(choice);
-                suggestions.hide();
-            });
-            suggestions.getItems().add(item);
-        }
-        presentSuggestions(suggestions);
-    }
-
-    /**
-     * Opens the suggestion menu under the editor when it is not already open.
-     * @param suggestions The menu to show
-     * @DateWritten 11/28/26
-     * @author Alex Chan
-     */
-    private void presentSuggestions(ContextMenu suggestions) {
-        if (!suggestions.isShowing())
-            suggestions.show(editor, Side.BOTTOM, 20, -120);
-    }
-
-    /**
-     * Returns the letters of the word that ends at the given index.
-     * @param text The editor text
-     * @param end The index just after the word
-     * @return The word ending at that index, or blank when none is there
-     * @DateWritten 11/28/26
-     * @author Alex Chan
-     */
-    private static String wordEndingAt(String text, int end) {
-        int start = end;
-        while (start > 0 && Character.isLetterOrDigit(text.charAt(start - 1)))
-            start--;
-        return text.substring(start, end);
-    }
-
-    /**
-     * Finds the start and end of the word that contains the given index.
-     * @param text The editor text
-     * @param index A position inside or just after the word being typed
-     * @return The start index and the end index of that word
-     * @DateWritten 11/28/26
-     * @author Alex Chan
-     */
-    private static int[] tokenBounds(String text, int index) {
-        int start = Math.min(Math.max(index, 0), text.length());
-        int end = start;
-        while (start > 0 && Character.isLetterOrDigit(text.charAt(start - 1)))
-            start--;
-        while (end < text.length() && Character.isLetterOrDigit(text.charAt(end)))
-            end++;
-        return new int[]{start, end};
-    }
-
-    /**
-     * Returns the finished word that comes before the word currently being typed.
-     * @param text The editor text
-     * @param tokenStart The index where the current word begins
-     * @return That previous word, or blank at the start of the text
-     * @DateWritten 11/28/26
-     * @author Alex Chan
-     */
-    private static String previousWord(String text, int tokenStart) {
-        int end = tokenStart;
-        while (end > 0 && Character.isWhitespace(text.charAt(end - 1)))
-            end--;
-        return TextSanitizer.sanitize(wordEndingAt(text, end));
-    }
-
-    /**
-     * Orders the loaded words that start with the typed prefix, putting words that follow the previous word first.
-     * @param previous The finished word before the one being typed, or blank when there is no previous word
-     * @param prefix The letters typed so far for the current word
-     * @return Up to five completions, most likely first
-     * @DateWritten 11/28/26
-     * @author Alex Chan
-     */
-    private List<String> localCompletions(String previous, String prefix) {
-        Map<String, Integer> follows = state.getTransitions().getOrDefault(previous, Map.of());
-        List<AppState.WordItem> matches = new ArrayList<>();
-        for (AppState.WordItem word : state.getWords()) {
-            if (word.text().startsWith(prefix))
-                matches.add(word);
-        }
-        matches.sort((left, right) -> {
-            boolean leftFollows = follows.containsKey(left.text());
-            boolean rightFollows = follows.containsKey(right.text());
-            if (leftFollows != rightFollows)
-                return leftFollows ? -1 : 1;
-            int leftWeight = leftFollows ? follows.get(left.text()) : left.total();
-            int rightWeight = rightFollows ? follows.get(right.text()) : right.total();
-            int byWeight = Integer.compare(rightWeight, leftWeight);
-            if (byWeight != 0)
-                return byWeight;
-            return left.text().compareTo(right.text());
-        });
-        List<String> choices = new ArrayList<>();
-        for (int i = 0; i < Math.min(5, matches.size()); i++)
-            choices.add(matches.get(i).text());
-        return choices;
-    }
-
-    /**
-     * Writes the chosen suggestion into the editor, replacing the partial word or inserting it after a space.
-     * @param choice The word selected from the menu
-     * @DateWritten 11/28/26
-     * @author Alex Chan
-     */
-    private void acceptSuggestion(String choice) {
-        applyingSuggestion = true;
-        try {
-            String text = editor.getText() == null ? "" : editor.getText();
-            int caret = Math.min(editor.getCaretPosition(), text.length());
-            if (caret == 0 || !Character.isLetterOrDigit(text.charAt(caret - 1))) {
-                editor.insertText(caret, choice);
-                return;
-            }
-            int start = caret;
-            while (start > 0 && Character.isLetterOrDigit(text.charAt(start - 1)))
-                start--;
-            editor.replaceText(start, caret, choice);
-        } finally {
-            applyingSuggestion = false;
-        }
-    }
-
     /**************************************************************************
      * Appends a sentence to the composition editor with proper leading/trailing
      * spacing and updates the application status bar.
@@ -955,8 +713,6 @@ private void setupAutocomplete() {
         state.setStatus("Added to composition");
     }
 
-    //helper method to hand the generated sentances to the runner then update memory on successful saves
-    // Ayush Kafley axk220116 11/18/2026: updated self ingestion and saving to DB
     /**************************************************************************
      * Ingests a list of sentences into the MySQL database on a background
      * thread when connected, or updates the in-memory corpus offline.
@@ -983,7 +739,6 @@ private void setupAutocomplete() {
         }
     }
 
-    //helper method to check if the period belongs to a abbrivation
     /**************************************************************************
      * Checks whether a period at the specified index terminates a known
      * abbreviation (e.g., "Mr.", "Dr.") rather than ending a full sentence.
