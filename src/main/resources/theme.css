@@ -1,4 +1,18 @@
-/* Oudom Pach OTP220001 10/20/2026 Initial Dark UI Theme */
+/* *****************************************************************************
+ * CS 4485.0W1 - Senior Design Project
+ * Sentence Builder Dark UI Theme (theme.css)
+ *
+ * Defines the JavaFX dark color palette, typography, layout panels, buttons,
+ * sentence cards, KPI metric labels, duplicate/unique status badges, and footer
+ * status bar styling shared across all views in the application.
+ *
+ * Written by Oudom Pach (OTP220001) for CS 4485.0W1, Sentence-Builder Project,
+ * starting October 20, 2026.
+ * Revised by Oudom Pach (OTP220001) on 11/03/2026 (added helper-text and
+ * prompt-text-fill styling).
+ * Documentation format updated on December 2, 2026 to match project standards.
+ ******************************************************************************/
+
 .root {
     -fx-base: #101318;
     -fx-background: #101318;
@@ -39,7 +53,7 @@
     -fx-font-size: 11px;
 }
 
-/* Oudom Pach OTP220001 11/3/2026 Revised: Added helper-text styling */
+/* Oudom Pach OTP220001 11/03/2026 Revised: Added helper-text styling for descriptive labels */
 .helper-text {
     -fx-text-fill: #ffffff;
     -fx-font-size: 11px;
@@ -74,7 +88,7 @@
     -fx-font-family: "Consolas", "Monospaced";
     -fx-font-size: 15px;
     -fx-text-fill: #e0e3ec;
-    /* Oudom Pach OTP220001 11/3/2026 Revised: Added prompt text fill styling */
+    /* Oudom Pach OTP220001 11/03/2026 Revised: Added high-contrast prompt text fill styling */
     -fx-prompt-text-fill: #ffffff;
     -fx-border-color: #2d333d;
     -fx-border-radius: 6px;
