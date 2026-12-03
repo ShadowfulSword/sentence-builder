@@ -729,6 +729,34 @@ public class DatabaseManager implements AutoCloseable {
     }
 
     /**
+     * Selects a uniformly random word that has starting frequency > 0
+     * from the words table using an offset query.
+     *
+     * @return Randomly chosen word string, or null if the words table is empty.
+     * @throws SQLException If the query fails.
+     * @author Gabriel Goble (ggg220167)
+     * @DateWritten 12/02/2026
+     */
+    public String getRandomStartingWord() throws SQLException {
+        int totalRow = 0;
+        try (Statement s = conn.createStatement()) {
+            ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM words WHERE start_frequency > 0");
+            rs.next();
+            totalRow = rs.getInt(1);
+        }
+        if (totalRow == 0)
+            return null;
+
+        int rand = (int) (Math.random() * totalRow);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT word FROM words WHERE start_frequency > 0 ORDER BY word LIMIT 1 OFFSET ?")) {
+            ps.setInt(1, rand);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    /**
      * Selects a uniformly random word from the words table using an offset query.
      *
      * @return Randomly chosen word string, or null if the words table is empty.

@@ -404,7 +404,7 @@ public class EditorView {
     private HBox buildStartingWordRow(TextField startingField, CheckBox randomStartingWordsCheck) {
         Button randomWordBtn = UIFactory.button("Random Word", "", () -> {
             if (state.isDatabaseConnected()) {
-                dbRunner.rundb(DatabaseManager::getRandomWord, word -> {
+                dbRunner.rundb(DatabaseManager::getRandomStartingWord, word -> {
                     if (word == null) {
                         state.setStatus("No words in the DB yet, import text first.");
                     } else {
@@ -561,7 +561,7 @@ public class EditorView {
             dbRunner.rundb(db -> {
                 List<String> randomStarters = new ArrayList<>(countSpinner.getValue());
                 for(int sentenceIdx = 0; sentenceIdx < countSpinner.getValue(); sentenceIdx++) {
-                    String word = db.getRandomWord();
+                    String word = db.getRandomStartingWord();
                     //word "I" serves as a fallback in case word cannot be gotten.
                     randomStarters.add(word != null ? (word) : "I");
                 }
