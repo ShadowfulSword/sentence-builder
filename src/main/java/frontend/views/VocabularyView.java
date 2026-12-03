@@ -18,6 +18,7 @@
  * starting October 20, 2026.
  * Oudom Pach OTP220001 10/20/2026 Initial Creation: Vocabulary and database explorer tab
  * Ayush Kafley axk220167 11/05/2026 Revised: Connected VocabularyView to DatabaseManager via DbRunner
+ * Oudom Pach OTP220001 11/10/2026 Revised: Removed redundant local word deletion in DB mode
  * Gabriel Goble GGG220000 11/12/2026 Revised: Made UI changes to improve overall usability, mainly spacing changes.
  * Gabriel Goble GGG220000 11/28/2026 Revised: Utilizing an AI tool (Gemini) code was refactored into smaller
  *                                             routines for better readability and to ensure compliance with

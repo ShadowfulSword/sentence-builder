@@ -10,7 +10,12 @@
  * hydration, offline demo fallbacks, and probabilistic/temperature generation.
  *
  * Written by Oudom Pach (OTP220001) for CS 4485.0W1, Sentence-Builder Project,
- * starting October 20, 2026.
+ * starting October 20, 2026 with the assistance of an AI tool.
+ * Prompt Used:
+ *      "I already set up the AppState observable lists, view-model records, and
+ *      transitions map for my UI. Add sample sentences, demo history logs with
+ *      duplicates, ingestDemoText(), and a placeholder generateMockSentence() algorithm
+ *      so I can test the tabs offline and connect the real backend stuff later."
  * Revised by Oudom Pach (OTP220001) on 10/25/2026 (stream ingestion helper).
  * Revised by Oudom Pach (OTP220001) on 11/03/2026 (MySQL connection handling,
  * database hydration, and self-ingestion).

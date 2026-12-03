@@ -21,6 +21,12 @@
  *
  * Oudom Pach OTP220001 10/20/2026 Initial Creation: Composition text editor and sentence generator tab
  * Ayush Kafley axk220167 11/05/2026 Revised: Integrated DbRunner for database-driven random word selection
+ * Oudom Pach OTP220001 11/12/2026 Revised: Improved EditorView layout spacing and added editable Batch
+ *                                 Count spinner with the assistance of an AI tool. Prompt Used:
+ *                                 "Clean up EditorView's spacing: put the Starting Word label in line
+ *                                 with the input, line up Generate with the Algorithm and Batch Count
+ *                                 row, put Add to Text in line on each card, space out the bottom
+ *                                 buttons, and let the user type numbers directly into Batch Count."
  * Andrew Park AXP220253 11/16/2026 Revised: Implemented spinner UI for temperature algo driven sentence gen
  * Oudom Pach OTP220001 11/19/26 Revised: Bug fix to remove trailing space when inserting suggested word
  * Gabriel Goble GGG220000 11/28/26 Revised: Utilizing an AI tool (Gemini) code was refactored into smaller

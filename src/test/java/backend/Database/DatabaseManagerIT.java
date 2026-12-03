@@ -59,8 +59,11 @@ public class DatabaseManagerIT {
         } finally {
             if (verification != null) {
                 try (Connection ignored = verification) {
-                    execute("DELETE FROM transitions WHERE LEFT(word, ?) = ? "
-                                    + "OR LEFT(next_word, ?) = ?",
+                    execute("DELETE t FROM transitions t "
+                                    + "JOIN words w1 ON w1.id = t.word_id "
+                                    + "JOIN words w2 ON w2.id = t.next_word_id "
+                                    + "WHERE LEFT(w1.word, ?) = ? "
+                                    + "OR LEFT(w2.word, ?) = ?",
                             prefix.length(), prefix, prefix.length(), prefix);
                     execute("DELETE FROM words WHERE LEFT(word, ?) = ?", prefix.length(), prefix);
                     execute("DELETE FROM imported_files WHERE LEFT(filename, ?) = ?",
@@ -103,7 +106,10 @@ public class DatabaseManagerIT {
 
         assertTransitionFrequency(from, to, 3);
         assertEquals(1, queryInt(
-                "SELECT COUNT(*) FROM transitions WHERE word = ? AND next_word = ?", from, to));
+                "SELECT COUNT(*) FROM transitions t "
+                        + "JOIN words w1 ON w1.id = t.word_id "
+                        + "JOIN words w2 ON w2.id = t.next_word_id "
+                        + "WHERE w1.word = ? AND w2.word = ?", from, to));
     }
 
     @Test
@@ -131,7 +137,10 @@ public class DatabaseManagerIT {
         assertTransitionFrequency(cat.getWord(), sat.getWord(), 1);
         assertTransitionFrequency(cat.getWord(), ran.getWord(), 1);
         assertEquals(0, queryInt(
-                "SELECT COUNT(*) FROM transitions WHERE word = ? AND next_word = ?",
+                "SELECT COUNT(*) FROM transitions t "
+                        + "JOIN words w1 ON w1.id = t.word_id "
+                        + "JOIN words w2 ON w2.id = t.next_word_id "
+                        + "WHERE w1.word = ? AND w2.word = ?",
                 sat.getWord(), the.getWord()));
 
         database.batchAdd(words, transitions);
@@ -162,12 +171,16 @@ public class DatabaseManagerIT {
         assertEquals(size, queryInt(
                 "SELECT COUNT(*) FROM words WHERE LEFT(word, ?) = ?", prefix.length(), prefix));
         assertEquals(size - 1, queryInt(
-                "SELECT COUNT(*) FROM transitions WHERE LEFT(word, ?) = ?", prefix.length(), prefix));
+                "SELECT COUNT(*) FROM transitions t "
+                        + "JOIN words w1 ON w1.id = t.word_id "
+                        + "WHERE LEFT(w1.word, ?) = ?", prefix.length(), prefix));
         assertEquals(size, queryInt(
                 "SELECT SUM(total_frequency) FROM words WHERE LEFT(word, ?) = ?",
                 prefix.length(), prefix));
         assertEquals(size - 1, queryInt(
-                "SELECT SUM(frequency) FROM transitions WHERE LEFT(word, ?) = ?",
+                "SELECT SUM(t.frequency) FROM transitions t "
+                        + "JOIN words w1 ON w1.id = t.word_id "
+                        + "WHERE LEFT(w1.word, ?) = ?",
                 prefix.length(), prefix));
         assertWordCounts(word("w0"), 1, 1, 0);
         assertWordCounts(word("w5000"), 1, 0, 0);
@@ -186,7 +199,9 @@ public class DatabaseManagerIT {
 
         assertIntegrityViolation(error);
         assertEquals(0, queryInt(
-                "SELECT COUNT(*) FROM transitions WHERE next_word = ?", destination));
+                "SELECT COUNT(*) FROM transitions t "
+                        + "JOIN words w2 ON w2.id = t.next_word_id "
+                        + "WHERE w2.word = ?", destination));
     }
 
     @Test
@@ -198,7 +213,10 @@ public class DatabaseManagerIT {
                 () -> database.addTransition(source, word("missing")));
 
         assertIntegrityViolation(error);
-        assertEquals(0, queryInt("SELECT COUNT(*) FROM transitions WHERE word = ?", source));
+        assertEquals(0, queryInt(
+                "SELECT COUNT(*) FROM transitions t "
+                        + "JOIN words w1 ON w1.id = t.word_id "
+                        + "WHERE w1.word = ?", source));
     }
 
     @Test
@@ -214,7 +232,10 @@ public class DatabaseManagerIT {
 
         assertWordCounts(existing, 1, 1, 0);
         assertEquals(0, queryInt("SELECT COUNT(*) FROM words WHERE word = ?", added));
-        assertEquals(0, queryInt("SELECT COUNT(*) FROM transitions WHERE LEFT(word, ?) = ?",
+        assertEquals(0, queryInt(
+                "SELECT COUNT(*) FROM transitions t "
+                        + "JOIN words w1 ON w1.id = t.word_id "
+                        + "WHERE LEFT(w1.word, ?) = ?",
                 prefix.length(), prefix));
 
         // a new write must be visible to the separate connection after rollback.
@@ -241,7 +262,11 @@ public class DatabaseManagerIT {
         assertEquals(0, queryInt("SELECT COUNT(*) FROM words WHERE word = ?", middle));
         assertTransitionFrequency(before, renamed, 1);
         assertTransitionFrequency(renamed, after, 1);
-        assertEquals(0, queryInt("SELECT COUNT(*) FROM transitions WHERE word = ? OR next_word = ?",
+        assertEquals(0, queryInt(
+                "SELECT COUNT(*) FROM transitions t "
+                        + "JOIN words w1 ON w1.id = t.word_id "
+                        + "JOIN words w2 ON w2.id = t.next_word_id "
+                        + "WHERE w1.word = ? OR w2.word = ?",
                 middle, middle));
     }
 
@@ -296,7 +321,10 @@ public class DatabaseManagerIT {
 
     private void assertTransitionFrequency(String from, String to, int expected) throws SQLException {
         assertEquals(expected, queryInt(
-                "SELECT frequency FROM transitions WHERE word = ? AND next_word = ?", from, to),
+                "SELECT t.frequency FROM transitions t "
+                        + "JOIN words w1 ON w1.id = t.word_id "
+                        + "JOIN words w2 ON w2.id = t.next_word_id "
+                        + "WHERE w1.word = ? AND w2.word = ?", from, to),
                 "Incorrect count for " + from + " -> " + to);
     }
 

@@ -242,8 +242,8 @@ public class ProbabilisticGeneratorTest {
     }
 
     /**
-     * Verifies seed word sanitization: null/blank seeds default to "it", and
-     * multi-word seeds retain only the first token.
+     * Verifies seed word sanitization: null seed returns null, blank seeds
+     * default to "it", and multi-word seeds retain only the first token.
      *
      * @author Oudom Pach (OTP220001)
      * @DateWritten 11/17/2026
@@ -253,9 +253,9 @@ public class ProbabilisticGeneratorTest {
         db.addWord(new WordData("it", 5, 5, 0));
         db.addWord(new WordData("hello", 5, 5, 0));
 
-        // Null seed must default to "it"
+        // Null seed must return null safely per generateSentence() guard
         String sentenceNull = generator.generateSentence(null, 0);
-        assertEquals("It.", sentenceNull);
+        assertNull(sentenceNull);
 
         // Blank seed must default to "it"
         String sentenceBlank = generator.generateSentence("   ", 0);
