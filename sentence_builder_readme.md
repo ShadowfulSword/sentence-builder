@@ -77,7 +77,7 @@ Database connection settings are managed in:
 ```text
 src/main/java/backend/Database/DatabaseConfig.java
 ```
-Open `DatabaseConfig.java` and ensure the connection parameters match your local or remote database instance:
+Open `DatabaseManager.java` and ensure the connection parameters match your local or remote database instance:
 * **JDBC URL:** e.g., `jdbc:mysql://localhost:3306/sentence_builder` (or your respective JDBC dialect)
 * **Username:** Your database user
 * **Password:** Your database password
