@@ -34,6 +34,8 @@
  *                                           documentation standards. Prompt: Could you help refactor this code
  *                                           to 1. make it compliant with documentation standards and 2. breakdown
  *                                           the program into smaller routines for readability?
+ * Andrew Park AXP220253 12/03/2026 Revised: Adjusted the suggestions menu dropdown to reappear when the editor box
+ *                                           is focused again; additions for UX.
  ******************************************************************************/
 package frontend.views;
 
@@ -46,6 +48,7 @@ import frontend.DbRunner;
 import frontend.UIFactory;
 import frontend.state.AppState;
 import frontend.state.AppState.LogItem;
+import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.geometry.Pos;
 import javafx.geometry.Side;
@@ -63,6 +66,8 @@ import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextFormatter;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -182,6 +187,20 @@ public class EditorView {
             }
         });
 
+        // Re-show suggestions when focus returns from another control
+        editor.focusedProperty().addListener((obs, wasFocused, isNowFocused) -> {
+           if (isNowFocused) {
+               Platform.runLater(this::reopenSuggestionsIfApplicable);
+           }
+        });
+
+        // Re-show suggestions when clicking back on composition text box after dismissing by clicking non-focusable UI
+        editor.addEventHandler(MouseEvent.MOUSE_CLICKED, mouseEvent -> {
+            if (mouseEvent.getButton() == MouseButton.PRIMARY && !suggestionsMenu.isShowing()) {
+                reopenSuggestionsIfApplicable();
+            }
+        });
+
         // Consume TAB when the popup is visible so focus does not jump to the next UI control
         editor.setOnKeyPressed(keyEvent -> {
             if (keyEvent.getCode() == KeyCode.TAB && suggestionsMenu.isShowing() && topSuggestedWord != null) {
@@ -192,6 +211,29 @@ public class EditorView {
                 suggestionsMenu.hide();
             }
         });
+    }
+
+    /* Helper to check if conditions are valid; dropdown appears if composition isn't already
+    focused, if user isn't highlighting text, and if the caret is placed after a space */
+    private void reopenSuggestionsIfApplicable() {
+        if (!editor.isFocused() || suggestionsMenu.isShowing() || editor.getSelection().getLength() > 0) {
+            return;
+        }
+        String text = editor.getText();
+        int caretPos = editor.getCaretPosition();
+        if (text != null && caretPos > 0 && caretPos <= text.length() && text.charAt(caretPos - 1) == ' ') {
+            showSuggestionsForWordBeforeCaret(text);
+        }
+    }
+
+    // Helper to grab the word predictions and show the suggestions dropdown
+    private void showSuggestionsForWordBeforeCaret(String text) {
+        String lastWord = extractSanitizedWordBeforeCaret(text);
+        if (!lastWord.isEmpty()) {
+            boolean useTemperature = "Temperature".equals(algorithmBox.getValue());
+            ArrayList<TransitionData> transitions = state.getTransitions(useTemperature, lastWord);
+            populateSuggestionsMenu(transitions);
+        }
     }
 
     /**************************************************************************
