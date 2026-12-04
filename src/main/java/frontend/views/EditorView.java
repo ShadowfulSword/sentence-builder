@@ -34,6 +34,10 @@
  *                                           documentation standards. Prompt: Could you help refactor this code
  *                                           to 1. make it compliant with documentation standards and 2. breakdown
  *                                           the program into smaller routines for readability?
+ * Andrew Park AXP220253 12/03/2026 Revised: Adjusted the suggestions menu dropdown to reappear when the editor box
+ *                                           is focused again; additions for UX. Also fixed bug where composition
+ *                                           editor would remain in focus if clicking non-interactive/non-focusable
+ *                                           parts of UI; made so composition unfocuses when clicking anywhere off it
  ******************************************************************************/
 package frontend.views;
 
@@ -46,7 +50,10 @@ import frontend.DbRunner;
 import frontend.UIFactory;
 import frontend.state.AppState;
 import frontend.state.AppState.LogItem;
+import javafx.application.Platform;
 import javafx.collections.FXCollections;
+import javafx.event.EventHandler;
+import javafx.event.EventTarget;
 import javafx.geometry.Pos;
 import javafx.geometry.Side;
 import javafx.scene.Node;
@@ -63,6 +70,8 @@ import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextFormatter;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -167,6 +176,26 @@ public class EditorView {
      * when TAB is pressed.
      **************************************************************************/
     private void setupAutocomplete() {
+        suggestionsMenu.setConsumeAutoHidingEvents(false);
+
+        // Moves the focus to the scene root when clicking outside the text editor so non-focusable UI still removes caret
+        EventHandler<MouseEvent> unfocusEditorOnOutsideClick = mouseEvent -> {
+            if (editor.isFocused() && !isInsideNode(mouseEvent.getTarget(), editor) && editor.getScene() != null) {
+                editor.getScene().getRoot().requestFocus();
+            }
+        };
+
+        // Wait until the editor is placed in a window before listening for outside clicks,
+        // and remove listener if it is ever removed or moved
+        editor.sceneProperty().addListener((obs, oldScene, newScene) -> {
+           if (oldScene != null) {
+               oldScene.removeEventFilter(MouseEvent.MOUSE_PRESSED, unfocusEditorOnOutsideClick);
+           }
+           if (newScene != null) {
+               newScene.addEventFilter(MouseEvent.MOUSE_PRESSED, unfocusEditorOnOutsideClick);
+           }
+        });
+
         editor.textProperty().addListener((obs, oldText, newText) -> {
             suggestionsMenu.hide();
             topSuggestedWord = null;
@@ -182,6 +211,13 @@ public class EditorView {
             }
         });
 
+        // Re-show suggestions when focus returns from another control
+        editor.focusedProperty().addListener((obs, wasFocused, isNowFocused) -> {
+           if (isNowFocused) {
+               Platform.runLater(this::reopenSuggestionsIfApplicable);
+           }
+        });
+
         // Consume TAB when the popup is visible so focus does not jump to the next UI control
         editor.setOnKeyPressed(keyEvent -> {
             if (keyEvent.getCode() == KeyCode.TAB && suggestionsMenu.isShowing() && topSuggestedWord != null) {
@@ -192,6 +228,38 @@ public class EditorView {
                 suggestionsMenu.hide();
             }
         });
+    }
+
+    /**************************************************************************
+     * Checks if conditions are valid for the suggestions dropdown to reappear:
+     * If the editor is focused, doesn't have text selected or highlighted, and
+     * the caret is placed after a space, the suggestions dropdown menu appears.
+     **************************************************************************/
+    private void reopenSuggestionsIfApplicable() {
+        if (!editor.isFocused() || suggestionsMenu.isShowing() || editor.getSelection().getLength() > 0) {
+            return;
+        }
+        String text = editor.getText();
+        int caretPos = editor.getCaretPosition();
+        if (text != null && caretPos > 0 && caretPos <= text.length() && text.charAt(caretPos - 1) == ' ') {
+            showSuggestionsForWordBeforeCaret(text);
+        }
+    }
+
+    /**************************************************************************
+     * Grabs the next-word transitions for the sanitized word preceding the caret
+     * with the current algorithm option and populates the suggestions dropdown
+     * menu.
+     *
+     * @param text Current text inside the composition text editor
+     **************************************************************************/
+    private void showSuggestionsForWordBeforeCaret(String text) {
+        String lastWord = extractSanitizedWordBeforeCaret(text);
+        if (!lastWord.isEmpty()) {
+            boolean useTemperature = "Temperature".equals(algorithmBox.getValue());
+            ArrayList<TransitionData> transitions = state.getTransitions(useTemperature, lastWord);
+            populateSuggestionsMenu(transitions);
+        }
     }
 
     /**************************************************************************
@@ -760,5 +828,26 @@ public class EditorView {
         }
         String candidateWord = text.substring(wordStart, periodIndex).toLowerCase(Locale.ROOT);
         return GutenbergIngestor.ABBREVIATIONS.contains(candidateWord);
+    }
+
+    /**************************************************************************
+     * Checks whether event target is the container node or descendants in the
+     * scene graph.
+     *
+     * @param target    EventTarget captured from JavaFX event.
+     * @param container Ancestor node to check containment against
+     * @return True if target is container or a child node within the container.
+     **************************************************************************/
+    private static boolean isInsideNode(EventTarget target, Node container) {
+        if (!(target instanceof Node node)) {
+            return false;
+        }
+        while (node != null) {
+            if (node == container) {
+                return true;
+            }
+            node = node.getParent();
+        }
+        return false;
     }
 }
