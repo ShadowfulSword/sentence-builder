@@ -1,0 +1,13 @@
+# yaseen hafid yxh190036: issue #36 test fixture. Provides a small Gutenberg-style sample with known word and bigram counts for verifying the data saved to MySQL.
+
+Title: Issue 36 Reference Corpus
+Author: Team 26 Test Fixture
+Release date: November 20, 2026 [eBook #999036]
+
+*** START OF THE PROJECT GUTENBERG EBOOK ISSUE 36 REFERENCE CORPUS ***
+
+The cat sat. The cat ran.
+
+*** END OF THE PROJECT GUTENBERG EBOOK ISSUE 36 REFERENCE CORPUS ***
+
+This footer text must not be counted.
