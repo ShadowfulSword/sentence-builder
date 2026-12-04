@@ -77,10 +77,24 @@ Database connection settings are managed in:
 ```text
 src/main/java/backend/Database/DatabaseConfig.java
 ```
+
+There are two main options for setting the credentials to connect to the database. 
+
+1. In IntelliJ (or other IDE that supports environment variables) set the following environment variables.
+* **SB_DB_URL:** e.g., `jdbc:mysql://localhost:3306/sentence_builder` (or your respective JDBC dialect)
+* **SB_DB_USER:** Your database user
+* **SB_DB_PASSWORD:** Your database password
+
+2. 
 Open `DatabaseManager.java` and ensure the connection parameters match your local or remote database instance:
-* **JDBC URL:** e.g., `jdbc:mysql://localhost:3306/sentence_builder` (or your respective JDBC dialect)
-* **Username:** Your database user
-* **Password:** Your database password
+* **DB_URL:** e.g., `jdbc:mysql://localhost:3306/sentence_builder` (or your respective JDBC dialect)
+* **DEFAULT_USER:** Your database user
+* **DEFAULT_PASSWORD:** Your database password
+
+Then open `DatabaseConfig.java` and ensure the connection parameters match your local or remote database instance:
+* **FALLBACK_URL:** e.g., `jdbc:mysql://localhost:3306/sentence_builder` (or your respective JDBC dialect)
+* **FALLBACK_USER:** Your database user
+* **FALLBACK_PASSWORD:** Your database password
 
 *(Note: If `DatabaseConfig.java` reads from environment variables or a `.properties` file, make sure those variables are exported in your system/IDE run configuration before launching).*
 
